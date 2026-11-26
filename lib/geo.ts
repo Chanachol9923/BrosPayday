@@ -22,6 +22,21 @@ export type Route = {
   seconds: number;
 };
 
+/* ── never wait forever ───────────────────────────────────────────── */
+
+/**
+ * Every request gets a deadline. These are free community servers; one that
+ * stops answering must cost a few seconds, not leave the add button waiting
+ * forever and every request queued behind it stuck too.
+ */
+function deadline(ms: number, outer?: AbortSignal): AbortSignal {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), ms);
+  outer?.addEventListener('abort', () => controller.abort(), { once: true });
+  controller.signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
+  return controller.signal;
+}
+
 /* ── a polite queue ───────────────────────────────────────────────── */
 
 const GAP_MS = 1100;
@@ -100,6 +115,7 @@ export function drivingRoute(points: LatLng[]): Promise<Route | null> {
     try {
       const res = await fetch(
         `https://router.project-osrm.org/route/v1/driving/${key}?overview=full&geometries=geojson&steps=false`,
+        { signal: deadline(12000) },
       );
       if (!res.ok) return null;
       const body = (await res.json()) as {
@@ -157,7 +173,7 @@ export async function searchPlaces(q: string, near: LatLng | null, signal?: Abor
     params.set('lon', near.lng.toFixed(4));
   }
 
-  const res = await fetch(`https://photon.komoot.io/api/?${params}`, { signal });
+  const res = await fetch(`https://photon.komoot.io/api/?${params}`, { signal: deadline(8000, signal) });
   if (!res.ok) throw new Error('search failed');
   const body = (await res.json()) as {
     features: {
@@ -203,7 +219,7 @@ export function nameForPoint(point: LatLng): Promise<string | null> {
         zoom: '17',
         'accept-language': 'th,en',
       });
-      const res = await fetch(`https://nominatim.openstreetmap.org/reverse?${params}`);
+      const res = await fetch(`https://nominatim.openstreetmap.org/reverse?${params}`, { signal: deadline(7000) });
       if (!res.ok) return null;
       const body = (await res.json()) as {
         name?: string;
@@ -228,7 +244,7 @@ export function nameForPoint(point: LatLng): Promise<string | null> {
  */
 export async function expandShortLink(url: string): Promise<string | null> {
   try {
-    const res = await fetch(`/api/maplink?u=${encodeURIComponent(url)}`);
+    const res = await fetch(`/api/maplink?u=${encodeURIComponent(url)}`, { signal: deadline(15000) });
     if (!res.ok) return null;
     const body = (await res.json()) as { url?: string };
     return body.url ?? null;

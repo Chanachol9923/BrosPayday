@@ -117,6 +117,18 @@ module.exports = function tripSuite({ ok, fail, section, rnd, ri }) {
       ? ok('a place with no name gets one rather than an empty row')
       : fail('a blank name was kept');
 
+    // a place added before the map service named it takes the name when it comes —
+    // unless somebody has typed one in the meantime
+    {
+      const made = T.addStop(trip, null, { name: '', lat: 2, lng: 2 }, 'pin-id');
+      const named = T.nameIfUnnamed(made.trip, 'pin-id', 'บ้านทอตะวัน');
+      const typed = T.nameIfUnnamed(T.updateStop(made.trip, 'pin-id', { name: 'Homestay' }), 'pin-id', 'บ้านทอตะวัน');
+      const find = (t) => T.allStops(t).find((x) => x.stop.id === 'pin-id').stop.name;
+      made.stopId === 'pin-id' && find(named) === 'บ้านทอตะวัน' && find(typed) === 'Homestay'
+        ? ok('a place added before its name arrived picks the name up later, but never over one somebody typed')
+        : fail(`late naming gave ${find(named)} / ${find(typed)}`);
+    }
+
     const day2 = T.addDay(trip, 'day-two-id');
     day2.dayId === 'day-two-id' && day2.trip.days[1].id === 'day-two-id'
       ? ok('a new day can be given its id up front, so the screen can switch to it at once')

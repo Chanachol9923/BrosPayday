@@ -47,6 +47,7 @@ export function addStop(
   trip: Trip,
   dayId: string | null,
   place: { name: string; lat: number; lng: number; note?: string },
+  id: string = uid(),
 ): { trip: Trip; dayId: string; stopId: string } {
   let next = trip;
   let target = dayId && trip.days.some((d) => d.id === dayId) ? dayId : (trip.days[0]?.id ?? null);
@@ -58,8 +59,8 @@ export function addStop(
   }
 
   const stop: TripStop = {
-    id: uid(),
-    name: place.name.trim() || 'Pinned place',
+    id,
+    name: place.name.trim() || PLACEHOLDER_NAME,
     lat: place.lat,
     lng: place.lng,
     note: place.note ?? '',
@@ -73,6 +74,16 @@ export function addStop(
     dayId: target,
     stopId: stop.id,
   };
+}
+
+/** What a place is called until somebody — or the map — gives it a name. */
+export const PLACEHOLDER_NAME = 'Pinned place';
+
+/** Name a place only if it still has the stand-in name, so a typed name always wins. */
+export function nameIfUnnamed(trip: Trip, stopId: string, name: string): Trip {
+  const stop = trip.days.flatMap((d) => d.stops).find((s) => s.id === stopId);
+  if (!stop || stop.name !== PLACEHOLDER_NAME || !name.trim()) return trip;
+  return updateStop(trip, stopId, { name: name.trim() });
 }
 
 export function removeStop(trip: Trip, stopId: string): Trip {

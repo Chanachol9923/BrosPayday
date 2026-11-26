@@ -23,6 +23,7 @@ import {
   fuelEstimate,
   haversineMeters,
   moveStop,
+  nameIfUnnamed,
   parseMapInput,
   pathMeters,
   removeDay,
@@ -221,17 +222,36 @@ export function TripView({
   const [pending, setPending] = useState<Pending | null>(null);
   const [selectedStopId, setSelectedStopId] = useState<string | null>(null);
 
-  const considerPoint = useCallback(async (lat: number, lng: number, knownName?: string) => {
-    setSelectedStopId(null);
-    setPending({ lat, lng, name: knownName ?? null, loading: !knownName });
-    if (knownName) return;
-    const name = await nameForPoint({ lat, lng });
-    setPending((p) => (p && p.lat === lat && p.lng === lng ? { ...p, name, loading: false } : p));
-  }, []);
+  /**
+   * A place added before its name came back. Adding never waits on the name —
+   * the map service can be slow, or not answer at all — so the place goes in as
+   * "Pinned place" and takes the name if and when it arrives.
+   */
+  const namedLater = useRef<{ lat: number; lng: number; stopId: string } | null>(null);
+
+  const considerPoint = useCallback(
+    async (lat: number, lng: number, knownName?: string) => {
+      setSelectedStopId(null);
+      setPending({ lat, lng, name: knownName ?? null, loading: !knownName });
+      if (knownName) return;
+      const name = await nameForPoint({ lat, lng });
+      setPending((p) => (p && p.lat === lat && p.lng === lng ? { ...p, name, loading: false } : p));
+      const later = namedLater.current;
+      if (name && later && later.lat === lat && later.lng === lng) {
+        namedLater.current = null;
+        onChange((t) => nameIfUnnamed(t, later.stopId, name));
+      }
+    },
+    [onChange],
+  );
 
   const addPlace = (place: { name: string; lat: number; lng: number }, frame: boolean) => {
     if (readOnly) return;
-    onChange((t) => addStop(t, targetDayId, place).trip);
+    const id = uid();
+    onChange((t) => addStop(t, targetDayId, place, id).trip);
+    if (pending?.loading && pending.lat === place.lat && pending.lng === place.lng) {
+      namedLater.current = { lat: place.lat, lng: place.lng, stopId: id };
+    }
     setPending(null);
     onToast(`Added to ${targetDayLabel}`);
     if (frame) refit();
@@ -503,11 +523,11 @@ export function TripView({
               <button
                 type="button"
                 className="btn sm primary"
-                disabled={pending.loading}
                 onClick={() => addPlace({ name: pending.name ?? '', lat: pending.lat, lng: pending.lng }, false)}
               >
                 <Plus size={15} />
-                {targetDayLabel.split(' · ')[0]}
+                {/* "+ Day 2" alone reads as "add another day"; say what it does */}
+                Add to {targetDayLabel.split(' · ')[0]}
               </button>
               <button type="button" className="icon-btn sm bare" onClick={() => setPending(null)} aria-label="Cancel">
                 <X size={16} />

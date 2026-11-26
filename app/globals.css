@@ -2068,10 +2068,14 @@ input[readonly]::placeholder { color: var(--text-faint); }
 }
 .tm-map { position: absolute; inset: 0; z-index: 0; background: #0d0f14; }
 /* Night map: invert the tiles and turn the hues back, so water stays blue-ish
-   and parks green-ish, then pull the brightness down to sit with the app. */
-.tm-map.is-dark .leaflet-tile-pane {
+   and parks green-ish, then pull the brightness down to sit with the app.
+   On each tile, not on the pane: after a long jump Leaflet keeps an empty layer
+   scaled up hundreds of times inside the pane, a filter over that becomes too
+   large to draw, and the browser silently paints the map blank. */
+.tm-map.is-dark .leaflet-tile {
   filter: invert(1) hue-rotate(180deg) brightness(0.92) contrast(0.88) saturate(0.7);
 }
+.tm-map.is-dark .leaflet-tile-pane { background: #101318; }
 .tm-map:not(.is-dark) { background: #e9e5dc; }
 .tm-leaflet { position: absolute; inset: 0; }
 .tm-map:not(.is-dark) .leaflet-container { background: #e9e5dc; }

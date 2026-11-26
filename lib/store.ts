@@ -564,3 +564,23 @@ export function referencedPhotoIds(store: Store): Set<string> {
 
   return ids;
 }
+
+/**
+ * Which events on this device should move into an account: everything worth
+ * keeping — open or in history, on any device profile — that the account does
+ * not already have and that has not been moved before (into this account or any
+ * other). Each event once, in the order the device holds them.
+ */
+export function eventsToMove(
+  device: Store,
+  inAccount: ReadonlySet<string>,
+  alreadyMoved: readonly string[],
+): Party[] {
+  const moved = new Set(alreadyMoved);
+  const seen = new Set<string>();
+  return device.profiles
+    .flatMap((pr) => [device.current[pr.id], ...(device.history[pr.id] ?? [])])
+    .filter((pt): pt is Party => !!pt && isWorthKeeping(pt))
+    .filter((pt) => !inAccount.has(pt.id) && !moved.has(pt.id))
+    .filter((pt) => (seen.has(pt.id) ? false : (seen.add(pt.id), true)));
+}

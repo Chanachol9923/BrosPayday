@@ -283,6 +283,11 @@ export function useCloud(
     }
   }, []);
 
+  /** Read the workspace again — after writing to it from outside the usual sync. */
+  const reload = useCallback(async () => {
+    if (activeGroupId && !paused) await pull(activeGroupId);
+  }, [activeGroupId, paused, pull]);
+
   const switchGroup = useCallback((id: string) => {
     setStatus('loading');
     setActiveGroupId(id);
@@ -310,6 +315,7 @@ export function useCloud(
     syncing,
     signIn,
     signOut,
+    reload,
     startGroup,
     joinGroup,
     switchGroup,

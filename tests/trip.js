@@ -446,6 +446,35 @@ module.exports = function tripSuite({ ok, fail, section, rnd, ri }) {
       : fail('a trip-only event would be discarded');
   }
 
+  /* ── device events moving into an account ─────────────────────────── */
+  section('signing in — device events move into the account');
+  {
+    const { emptyStore, eventsToMove } = require('../.verify/store.js');
+    const st = emptyStore();
+    const pid = st.activeProfileId;
+    const mk = (id, withMoney) => {
+      const p = { ...newParty(), id };
+      if (withMoney) p.items = [{ id: `i-${id}`, name: 'x', amount: 100, payerId: null, bearerIds: [], weights: {}, extras: {} }];
+      return p;
+    };
+    const tripOnly = { ...mk('trip-only', false), trip: T.addStop(newParty().trip, null, { name: 'x', lat: 1, lng: 1 }).trip };
+    st.current[pid] = mk('open-now', true);
+    st.history[pid] = [mk('old-1', true), mk('empty', false), tripOnly, mk('already-there', true), mk('moved-before', true)];
+    // a second device profile holding the same event must not send it twice
+    st.profiles.push({ id: 'p2', name: 'Friend', createdAt: 1 });
+    st.current.p2 = mk('old-1', true);
+    st.history.p2 = [];
+
+    const ids = eventsToMove(st, new Set(['already-there']), ['moved-before']).map((p) => p.id);
+    ids.join(',') === 'open-now,old-1,trip-only'
+      ? ok('the open event, history and a trip-only plan move; empty ones, ones already there, and ones moved before do not — each once')
+      : fail(`would move ${ids.join(',')}`);
+
+    eventsToMove(st, new Set(), ids).filter((p) => ids.includes(p.id)).length === 0
+      ? ok('once moved, an event never moves again — not into this account, not into anyone else’s')
+      : fail('a moved event would be sent again');
+  }
+
   /* ── what reaches the database ─────────────────────────────────────── */
   section('road trip — what reaches the database');
   {

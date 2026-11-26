@@ -32,6 +32,7 @@ import {
   removePhotoMeta,
   renameProfile,
   reopenFromHistory,
+  eventsToMove,
   saveStore,
   saveToHistory,
   setCurrent,
@@ -116,7 +117,12 @@ type SheetState = { draft: Item; isNew: boolean; fuel?: boolean } | null;
 type Modal = null | 'profiles' | 'history' | 'presets' | 'share' | 'opencode' | 'access';
 
 const MODE_KEY = 'brospayday.mode';
-const MIGRATED_KEY = 'brospayday.migrated';
+/**
+ * Every device event already moved into an account, by id. Once moved it never
+ * moves again — not even into a different account, so a friend signing in on
+ * this laptop does not get a copy of your events.
+ */
+const MOVED_KEY = 'brospayday.moved.v1';
 
 export default function Page() {
   const [store, setStore] = useState<Store>(placeholderStore);
@@ -134,6 +140,16 @@ export default function Page() {
   const [photoIndex, setPhotoIndex] = useState<number | null>(null);
   const [photoBusy, setPhotoBusy] = useState(0);
   const [localOnly, setLocalOnly] = useState(false);
+  /**
+   * The device's choice of "on this device only", read on the very first render
+   * — the boot effect that sets `localOnly` runs a render later, which is long
+   * enough for a signed-in session to start pulling the account's events into a
+   * device that asked to keep its own. Only ever passed to the cloud, never
+   * rendered, so the first render still matches the server's.
+   */
+  const [holdForLocal, setHoldForLocal] = useState(
+    () => typeof window !== 'undefined' && localStorage.getItem(MODE_KEY) === 'local',
+  );
   /** Set when the page was opened with a share token rather than by a Group member. */
   const [shareMode, setShareMode] = useState<
     /**
@@ -169,7 +185,10 @@ export default function Page() {
   // cloud would pull the viewer's own events over the top of what the link came
   // to show — and push the shared event up into their workspace as if it were
   // theirs. Neither belongs to them.
-  const cloud = useCloud(store, setStore, sharePending || !!shareMode);
+  // On this device only means exactly that: being signed in as well must not
+  // pull the account's events in, write them over the device's own, or push the
+  // device's events up. Switching to the account (leaveLocalMode) lifts this.
+  const cloud = useCloud(store, setStore, sharePending || !!shareMode || localOnly || holdForLocal);
   /** Cloud is in charge of the data — the local store is not persisted in this mode. */
   const usingCloud = cloud.configured && !localOnly && !shareMode;
   /** A view link may look at everything and change nothing — and so may an
@@ -283,43 +302,95 @@ export default function Page() {
   });
 
   /**
-   * Anything already on this device is offered up the first time a Group is joined.
-   * It is a copy, not a move: the local data is left alone, so a failed upload or
-   * a change of mind costs nothing.
+   * Whatever was made on this device comes along into the account — every time
+   * the account is opened, not just the first, because events made on the device
+   * while signed out (or while the server was down) belong in the account too.
+   *
+   * Automatic, no question asked: switching to the account is the question. Each
+   * event goes up once per workspace (remembered by id) and never if the account
+   * already has one with that id, so nothing is duplicated however often this
+   * runs — and it only ever moves into the first account that opens, never into a
+   * second person's who later signs in on the same device. Receipt photos go up
+   * with their events. The device keeps its copy, so a
+   * failed upload costs nothing and is simply tried again next time.
+   *
+   * Everything lands in History, except the event that was open on the device:
+   * if the account had nothing open, that one stays open, so switching does not
+   * take away what you were in the middle of.
    */
+  const moving = useRef(false);
+  const reopenAfterMove = useRef<string | null>(null);
+
   useEffect(() => {
     if (!usingCloud || cloud.status !== 'ready' || !cloud.activeGroupId || !cloud.user) return;
-    if (localStorage.getItem(MIGRATED_KEY)) return;
+    if (moving.current) return;
+
+    const gid = cloud.activeGroupId;
+    const userId = cloud.user.id;
+
+    let moved: string[] = [];
+    try {
+      moved = JSON.parse(localStorage.getItem(MOVED_KEY) ?? '[]');
+    } catch {
+      moved = [];
+    }
 
     const local = loadStore().store;
-    const mine = local.profiles.flatMap((pr) => [
-      local.current[pr.id],
-      ...(local.history[pr.id] ?? []),
-    ]);
-    const worthMoving = mine.filter((pt) => pt && isWorthKeeping(pt)) as Party[];
-
-    localStorage.setItem(MIGRATED_KEY, 'asked');
-    if (worthMoving.length === 0) return;
-
-    const groupName = cloud.activeGroup?.name ?? 'this Group';
-    const ok = window.confirm(
-      `${worthMoving.length} ${worthMoving.length === 1 ? 'event is' : 'events are'} saved on this device.
-
-` +
-        `Copy ${worthMoving.length === 1 ? 'it' : 'them'} into ${groupName}? The local copy is kept either way.`,
+    const inAccount = new Set(
+      [store.current[gid], ...(store.history[gid] ?? [])].filter(Boolean).map((p) => (p as Party).id),
     );
-    if (!ok) return;
+    const openOnDevice = new Set(local.profiles.map((pr) => local.current[pr.id]?.id).filter(Boolean));
 
-    const ops = worthMoving.flatMap((pt) => diffParty(null, pt));
-    applyOps(ops, {
-      groupId: cloud.activeGroupId,
-      userId: cloud.user.id,
-      // everything brought over lands in history, not on the workbench
-      archivedIds: new Set(worthMoving.map((pt) => pt.id)),
-    })
-      .then(() => setToast(`Moved ${worthMoving.length} into ${groupName}`))
-      .catch(() => setToast('Could not copy those up — they are still on this device'));
-  }, [usingCloud, cloud.status, cloud.activeGroupId, cloud.user, cloud.activeGroup]);
+    const toMove = eventsToMove(local, inAccount, moved);
+
+    if (toMove.length === 0) return;
+    moving.current = true;
+
+    void (async () => {
+      try {
+        // rows first: a photo may only be stored under an event that exists
+        await applyOps(
+          toMove.flatMap((pt) => diffParty(null, pt)),
+          { groupId: gid, userId, archivedIds: new Set(toMove.map((pt) => pt.id)) },
+        );
+
+        for (const pt of toMove) {
+          for (const photo of pt.photos ?? []) {
+            const blob = await getPhotoBlob(photo.id).catch(() => null);
+            if (blob) await uploadPhoto(receiptPath(pt.id, photo.id), blob).catch(() => undefined);
+          }
+        }
+
+        localStorage.setItem(MOVED_KEY, JSON.stringify([...moved, ...toMove.map((pt) => pt.id)]));
+
+        const open = toMove.find((pt) => openOnDevice.has(pt.id));
+        if (open) reopenAfterMove.current = open.id;
+        await cloud.reload();
+
+        setToast(
+          `Moved ${toMove.length} ${toMove.length === 1 ? 'event' : 'events'} from this device into your account`,
+        );
+      } catch {
+        setToast('Could not move the events on this device yet — they are safe here, and will be tried again');
+      } finally {
+        moving.current = false;
+      }
+    })();
+    // store is read for what the account already has; reacting to every edit is not wanted
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [usingCloud, cloud.status, cloud.activeGroupId, cloud.user]);
+
+  // Once the account has been re-read, open what was open on the device — but
+  // only over an empty workbench, never over something already in progress.
+  useEffect(() => {
+    const id = reopenAfterMove.current;
+    if (!id || !usingCloud || cloud.status !== 'ready' || !cloud.activeGroupId) return;
+    const gid = cloud.activeGroupId;
+    if (!(store.history[gid] ?? []).some((p) => p.id === id)) return;
+    reopenAfterMove.current = null;
+    if (isWorthKeeping(store.current[gid])) return;
+    setStore((prev) => reopenFromHistory(prev, gid, id));
+  }, [store, usingCloud, cloud.status, cloud.activeGroupId]);
 
   // An invite link puts you into someone else's events.
   useEffect(() => {
@@ -933,11 +1004,19 @@ export default function Page() {
   // Before there is anywhere to put the data, the app is one screen: sign in,
   // then pick a Group. Choosing to stay local skips all of it for good.
   /** The way back out of local-only. The device's data stays put and is offered up after. */
+  /**
+   * Leave "on this device only" for the account. Signing in is only half of it:
+   * the device also has to stop choosing local, or Google sends you back signed
+   * in to an app still running on local data, with the Sign in button still up.
+   * Already signed in — say you chose local while the server was down — and
+   * there is nothing to sign in to: just switch.
+   */
   const leaveLocalMode = () => {
     localStorage.removeItem(MODE_KEY);
     setLocalOnly(false);
+    setHoldForLocal(false);
     setModal(null);
-    void cloud.signIn();
+    if (!cloud.user) void cloud.signIn();
   };
 
   const chooseLocal = () => {
@@ -1042,11 +1121,12 @@ export default function Page() {
             <button
               type="button"
               className="signin-chip"
-              onClick={() => void cloud.signIn()}
-              aria-label="Sign in with Google"
+              onClick={leaveLocalMode}
+              aria-label={cloud.user ? 'Use your account instead of this device' : 'Sign in with Google'}
             >
               <GoogleMark size={14} />
-              <span className="signin-chip-text">Sign in</span>
+              {/* signed in already, still on device data: offer the switch, not a sign-in */}
+              <span className="signin-chip-text">{cloud.user ? 'Use account' : 'Sign in'}</span>
             </button>
           )}
 

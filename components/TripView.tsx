@@ -70,7 +70,12 @@ const STYLE_KEY = 'brospayday.mapStyle';
 /** One colour per day, from the same wheel people are drawn from. */
 const dayColor = (index: number) => `hsl(${hueForIndex(index)} 88% 64%)`;
 
-type Pending = { lat: number; lng: number; name: string | null; loading: boolean };
+/**
+ * A place being considered. `from` says where the person was looking when it
+ * appeared — the map they tapped, or the box they typed into — because that is
+ * where its Add button has to be, not somewhere they would have to go and find.
+ */
+type Pending = { lat: number; lng: number; name: string | null; loading: boolean; from: 'map' | 'input' };
 
 /** The road for a day when it is known, and an honest straight-line stand-in when not. */
 type DayRoute = { meters: number; seconds: number | null; exact: boolean; route: Route | null };
@@ -230,9 +235,9 @@ export function TripView({
   const namedLater = useRef<{ lat: number; lng: number; stopId: string } | null>(null);
 
   const considerPoint = useCallback(
-    async (lat: number, lng: number, knownName?: string) => {
+    async (lat: number, lng: number, knownName?: string, from: 'map' | 'input' = 'input') => {
       setSelectedStopId(null);
-      setPending({ lat, lng, name: knownName ?? null, loading: !knownName });
+      setPending({ lat, lng, name: knownName ?? null, loading: !knownName, from });
       if (knownName) return;
       const name = await nameForPoint({ lat, lng });
       setPending((p) => (p && p.lat === lat && p.lng === lng ? { ...p, name, loading: false } : p));
@@ -452,6 +457,47 @@ export function TripView({
     haversineMeters(firstStop, lastStop) > 200 &&
     (activeScope === 'all' || activeScope === lastDay?.id);
 
+  const pendingCard = (p: Pending, inline: boolean) => (
+    <div
+      className={`tm-card${inline ? ' inline' : ''}`}
+      role="dialog"
+      aria-label={p.name || 'A place on the map'}
+    >
+      <span className="tm-card-icon">
+        <Pin size={18} />
+      </span>
+      <span className="tm-card-main">
+        <span className="tm-card-name">{p.loading ? 'Finding a name…' : p.name || 'Pinned place'}</span>
+        <span className="tm-card-sub num">
+          {p.lat.toFixed(5)}, {p.lng.toFixed(5)}
+        </span>
+      </span>
+      <button
+        type="button"
+        className="btn sm primary"
+        onClick={() => {
+          addPlace({ name: p.name ?? '', lat: p.lat, lng: p.lng }, false);
+          if (p.from === 'input') setQuery('');
+        }}
+      >
+        <Plus size={15} />
+        {/* "+ Day 2" alone reads as "add another day"; say what it does */}
+        Add to {targetDayLabel.split(' · ')[0]}
+      </button>
+      <button
+        type="button"
+        className="icon-btn sm bare"
+        onClick={() => {
+          setPending(null);
+          if (p.from === 'input') setQuery('');
+        }}
+        aria-label="Cancel"
+      >
+        <X size={16} />
+      </button>
+    </div>
+  );
+
   /* ── render ──────────────────────────────────────────────────────── */
   return (
     <div className="trip">
@@ -468,7 +514,7 @@ export function TripView({
             editable={!readOnly}
             onTap={(lat, lng) => {
               setMapCentre({ lat, lng });
-              void considerPoint(lat, lng);
+              void considerPoint(lat, lng, undefined, 'map');
             }}
             onStopClick={selectStop}
           />
@@ -507,33 +553,7 @@ export function TripView({
             </div>
           )}
 
-          {pending && (
-            <div className="tm-card" role="dialog" aria-label="A place on the map">
-              <span className="tm-card-icon">
-                <Pin size={18} />
-              </span>
-              <span className="tm-card-main">
-                <span className="tm-card-name">
-                  {pending.loading ? 'Finding a name…' : pending.name || 'Pinned place'}
-                </span>
-                <span className="tm-card-sub num">
-                  {pending.lat.toFixed(5)}, {pending.lng.toFixed(5)}
-                </span>
-              </span>
-              <button
-                type="button"
-                className="btn sm primary"
-                onClick={() => addPlace({ name: pending.name ?? '', lat: pending.lat, lng: pending.lng }, false)}
-              >
-                <Plus size={15} />
-                {/* "+ Day 2" alone reads as "add another day"; say what it does */}
-                Add to {targetDayLabel.split(' · ')[0]}
-              </button>
-              <button type="button" className="icon-btn sm bare" onClick={() => setPending(null)} aria-label="Cancel">
-                <X size={16} />
-              </button>
-            </div>
-          )}
+          {pending && pending.from === 'map' && pendingCard(pending, false)}
 
           {selected && !pending && (
             <div className="tm-card" role="dialog" aria-label={selected.stop.name}>
@@ -649,7 +669,11 @@ export function TripView({
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
                   e.preventDefault();
-                  if (results[0]) {
+                  // Pasted a code or a link and pressed Enter: add what it found.
+                  if (pending && pending.from === 'input' && results.length === 0) {
+                    addPlace({ name: pending.name ?? '', lat: pending.lat, lng: pending.lng }, false);
+                    setQuery('');
+                  } else if (results[0]) {
                     addPlace(results[0], true);
                     setQuery('');
                     setResults([]);
@@ -717,6 +741,11 @@ export function TripView({
             )}
           </div>
         )}
+
+        {/* A place found from the box is offered right under the box: that is
+            where the eye is, and on a wide screen the bottom of the map can be
+            below the edge of the window. */}
+        {pending && pending.from === 'input' && !readOnly && pendingCard(pending, true)}
 
         {stopCount === 0 ? (
           <div className="trip-empty">

@@ -2279,6 +2279,17 @@ input[readonly]::placeholder { color: var(--text-faint); }
   margin: 0 auto;
 }
 .tm-card-icon { color: var(--accent); display: grid; flex-shrink: 0; }
+/* the same card, in the plan under the search box */
+.tm-card.inline {
+  position: relative;
+  left: auto;
+  right: auto;
+  bottom: auto;
+  margin: 0 0 12px;
+  max-width: none;
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  background: color-mix(in srgb, var(--accent) 9%, var(--surface-2));
+}
 .tm-card-main {
   flex: 1;
   min-width: 0;
@@ -2848,4 +2859,11 @@ input[readonly]::placeholder { color: var(--text-faint); }
   }
   .trip-panel { order: 1; padding-top: 0; }
   .day-chips { margin: 0; padding: 0 0 10px; flex-wrap: wrap; overflow: visible; }
+
+  /* On a wide screen the map is taller than what is visible until the page
+     scrolls, so anything pinned to its bottom edge can be off the screen. The
+     cards and the summary go along the top instead, clear of the zoom buttons. */
+  .tm-card { top: 12px; bottom: auto; right: 64px; margin: 0; }
+  .tm-card.inline { top: auto; right: auto; }
+  .tm-summary, .tm-hint { top: 12px; bottom: auto; left: 14px; transform: none; }
 }

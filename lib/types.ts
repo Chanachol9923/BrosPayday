@@ -33,6 +33,42 @@ export type Item = {
   extras: Record<string, number>;
 };
 
+/** One place on a road trip. Coordinates are WGS84 degrees, as every map uses. */
+export type TripStop = {
+  id: string;
+  name: string;
+  lat: number;
+  lng: number;
+  note: string;
+};
+
+/** A day of driving: its stops, in the order they are driven. */
+export type TripDay = {
+  id: string;
+  /** An optional title — "Khao Yai" — shown after "Day 2". Empty means just "Day 2". */
+  label: string;
+  stops: TripStop[];
+};
+
+/**
+ * What it costs to drive the trip. Every field may be unset, in which case the
+ * app's defaults apply, so an event that never opened the map stores nothing.
+ */
+export type FuelSettings = {
+  /** How far the car goes on one litre. */
+  kmPerLitre: number | null;
+  /** Price of one litre, in minor units like every other amount. */
+  pricePerLitre: number | null;
+  /** The expense the fuel was added as, so pressing it again updates rather than duplicates. */
+  expenseId: string | null;
+};
+
+/** A road trip belongs to an event, so it travels with the same share link. */
+export type Trip = {
+  days: TripDay[];
+  fuel: FuelSettings;
+};
+
 /** The part of a party the split engine cares about. */
 export type EventState = {
   title: string;
@@ -53,6 +89,8 @@ export type Party = EventState & {
    * back into the split, so the arithmetic and its proof stay put.
    */
   repayments: Record<string, number>;
+  /** The road trip planned for this event, if any. Never read by the split. */
+  trip: Trip;
   createdAt: number;
   updatedAt: number;
 };

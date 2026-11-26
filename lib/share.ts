@@ -1,4 +1,5 @@
-import type { Party, Person, Item } from './types';
+import type { Party, Person, Item, Trip } from './types';
+import { emptyTrip } from './trip';
 import { uid } from './format';
 import { newParty, todayISO } from './store';
 
@@ -9,6 +10,16 @@ import { newParty, todayISO } from './store';
  */
 type PackedItem = [string, number, number, number[], number[], number[]?];
 
+/** A stop: name, then latitude and longitude as whole numbers of 1e-5 degrees (about a metre). */
+type PackedStop = [string, number, number, string?];
+/** A day: its title, then its stops. */
+type PackedDay = [string, PackedStop[]];
+/**
+ * The road trip: days, then km per litre and price per litre, then which expense
+ * (by position) the fuel became — ids do not survive a link, positions do.
+ */
+type PackedTrip = [PackedDay[], (number | null)?, (number | null)?, (number | null)?];
+
 type Packed = {
   /** Absent on links made before profiles and dates existed. */
   v?: number;
@@ -18,7 +29,70 @@ type Packed = {
   b?: string;
   p: string[];
   i: PackedItem[];
+  /** The road trip, only when it has places on it. */
+  r?: PackedTrip;
 };
+
+const COORD = 1e5;
+
+function packTrip(party: Party): PackedTrip | undefined {
+  const trip = party.trip;
+  if (!trip || !trip.days.some((d) => d.stops.length > 0)) return undefined;
+  const days: PackedDay[] = trip.days.map((d) => [
+    d.label,
+    d.stops.map((st): PackedStop => {
+      const row: PackedStop = [st.name, Math.round(st.lat * COORD), Math.round(st.lng * COORD)];
+      if (st.note) row.push(st.note);
+      return row;
+    }),
+  ]);
+  const packed: PackedTrip = [days];
+  const fuelItem = trip.fuel.expenseId ? party.items.findIndex((i) => i.id === trip.fuel.expenseId) : -1;
+  if (trip.fuel.kmPerLitre !== null || trip.fuel.pricePerLitre !== null || fuelItem >= 0) {
+    packed.push(trip.fuel.kmPerLitre, trip.fuel.pricePerLitre);
+    if (fuelItem >= 0) packed.push(fuelItem);
+  }
+  return packed;
+}
+
+/** Anything malformed is dropped stop by stop, never the whole trip. */
+function unpackTrip(raw: unknown, items: Item[]): Trip {
+  const trip = emptyTrip();
+  if (!Array.isArray(raw) || !Array.isArray(raw[0])) return trip;
+
+  const finite = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+
+  trip.days = (raw[0] as unknown[]).filter(Array.isArray).map((day) => {
+    const [label, stops] = day as [unknown, unknown];
+    return {
+      id: uid(),
+      label: typeof label === 'string' ? label : '',
+      stops: (Array.isArray(stops) ? stops : [])
+        .filter(Array.isArray)
+        .map((st) => {
+          const [name, lat, lng, note] = st as unknown[];
+          return {
+            id: uid(),
+            name: typeof name === 'string' ? name : '',
+            lat: (finite(lat) ?? NaN) / COORD,
+            lng: (finite(lng) ?? NaN) / COORD,
+            note: typeof note === 'string' ? note : '',
+          };
+        })
+        .filter((st) => Math.abs(st.lat) <= 90 && Math.abs(st.lng) <= 180),
+    };
+  });
+
+  const km = finite(raw[1]);
+  const price = finite(raw[2]);
+  trip.fuel.kmPerLitre = km !== null && km > 0 ? km : null;
+  trip.fuel.pricePerLitre = price !== null && price >= 0 ? Math.round(price) : null;
+  // Point at the same expense on the far side, so its fuel button updates that
+  // expense instead of offering to add the fuel a second time.
+  const fuelItem = finite(raw[3]);
+  trip.fuel.expenseId = fuelItem !== null && items[fuelItem] ? items[fuelItem].id : null;
+  return trip;
+}
 
 export type SharedParty = {
   party: Party;
@@ -72,6 +146,9 @@ export function encodeParty(party: Party, sharedBy?: string | null): string {
 
   const by = sharedBy?.trim();
   if (by) packed.b = by;
+
+  const trip = packTrip(party);
+  if (trip) packed.r = trip;
 
   return b64encode(JSON.stringify(packed));
 }
@@ -129,6 +206,7 @@ export function decodeParty(code: string): SharedParty | null {
         currencyCode: String(packed.c ?? 'THB'),
         people,
         items,
+        trip: unpackTrip(packed.r, items),
       },
       sharedBy: typeof packed.b === 'string' && packed.b.trim() ? packed.b.trim() : null,
     };

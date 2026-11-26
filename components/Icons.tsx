@@ -196,3 +196,72 @@ export const Eye = ({ size = 16 }: P) => (
     <circle cx="12" cy="12" r="3" />
   </svg>
 );
+
+export const MapIcon = ({ size = 18 }: P) => (
+  <svg {...base(size)}>
+    <path d="M9 4 3.5 6v14L9 18l6 2 5.5-2V4L15 6 9 4Z" />
+    <path d="M9 4v14M15 6v14" />
+  </svg>
+);
+
+export const Search = ({ size = 18 }: P) => (
+  <svg {...base(size)}>
+    <circle cx="11" cy="11" r="6.5" />
+    <path d="m20 20-4.2-4.2" />
+  </svg>
+);
+
+export const Pin = ({ size = 18 }: P) => (
+  <svg {...base(size)}>
+    <path d="M12 21s-6.5-5.6-6.5-11a6.5 6.5 0 0 1 13 0c0 5.4-6.5 11-6.5 11Z" />
+    <circle cx="12" cy="10" r="2.4" />
+  </svg>
+);
+
+export const Grip = ({ size = 16 }: P) => (
+  <svg {...base(size)} strokeWidth={2.6}>
+    <path d="M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01" />
+  </svg>
+);
+
+export const Fuel = ({ size = 18 }: P) => (
+  <svg {...base(size)}>
+    <path d="M4 21V5a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v16" />
+    <path d="M3 21h12M7 8h4" />
+    <path d="M14 10h2a2 2 0 0 1 2 2v4a1.5 1.5 0 0 0 3 0V8.5L18 5.5" />
+  </svg>
+);
+
+export const Ruler = ({ size = 18 }: P) => (
+  <svg {...base(size)}>
+    <path d="m3 16 13-13 5 5L8 21Z" />
+    <path d="m7 12 2 2M10 9l2 2M13 6l2 2" />
+  </svg>
+);
+
+export const Navigate = ({ size = 16 }: P) => (
+  <svg {...base(size)}>
+    <path d="m3 11 18-8-8 18-2-8-8-2Z" />
+  </svg>
+);
+
+export const Route = ({ size = 18 }: P) => (
+  <svg {...base(size)}>
+    <circle cx="6" cy="19" r="2.5" />
+    <circle cx="18" cy="5" r="2.5" />
+    <path d="M8.5 19H16a3.5 3.5 0 0 0 0-7H8a3.5 3.5 0 0 1 0-7h7.5" />
+  </svg>
+);
+
+export const Layers = ({ size = 18 }: P) => (
+  <svg {...base(size)}>
+    <path d="m12 3 9 5-9 5-9-5 9-5Z" />
+    <path d="m3 13 9 5 9-5" />
+  </svg>
+);
+
+export const Frame = ({ size = 18 }: P) => (
+  <svg {...base(size)}>
+    <path d="M4 9V5a1 1 0 0 1 1-1h4M15 4h4a1 1 0 0 1 1 1v4M20 15v4a1 1 0 0 1-1 1h-4M9 20H5a1 1 0 0 1-1-1v-4" />
+  </svg>
+);

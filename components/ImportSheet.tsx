@@ -21,6 +21,9 @@ export function ImportSheet({
 }) {
   const { party, sharedBy } = shared;
   const total = party.items.reduce((a, i) => a + i.amount, 0);
+  // The road trip comes along too; say so, or nobody knows to look for it.
+  const tripDays = (party.trip?.days ?? []).filter((d) => d.stops.length > 0).length;
+  const tripStops = (party.trip?.days ?? []).reduce((n, d) => n + d.stops.length, 0);
 
   return (
     <Sheet
@@ -42,6 +45,8 @@ export function ImportSheet({
         <div className="share-card-meta num">
           {relativeDate(party.date)} · {party.items.length}{' '}
           {party.items.length === 1 ? 'expense' : 'expenses'}
+          {tripStops > 0 &&
+            ` · road trip, ${tripDays} day${tripDays === 1 ? '' : 's'}, ${tripStops} place${tripStops === 1 ? '' : 's'}`}
         </div>
         <div className="share-card-total num">{formatMoney(total, party.currencyCode)}</div>
         {sharedBy && <div className="share-card-by">from {sharedBy}</div>}

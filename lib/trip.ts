@@ -1,0 +1,409 @@
+import type { FuelSettings, Trip, TripDay, TripStop } from './types';
+import { uid } from './format';
+
+/**
+ * The road trip, as data. Everything here is pure — no map, no network — so the
+ * parts that decide what a trip costs can be proven the same way the split is.
+ */
+
+/** Used when an event never set its own numbers. Easy to change, never stored. */
+export const DEFAULT_KM_PER_LITRE = 12;
+/** Thirty-five baht a litre, in satang. A starting point to edit, not a quote. */
+export const DEFAULT_PRICE_PER_LITRE = 3500;
+
+export function emptyTrip(): Trip {
+  return { days: [], fuel: { kmPerLitre: null, pricePerLitre: null, expenseId: null } };
+}
+
+/** Whether there is anything on this trip worth keeping. */
+export function tripHasStops(trip: Trip | undefined | null): boolean {
+  return !!trip && trip.days.some((d) => d.stops.length > 0);
+}
+
+/** "Day 2" — or "Day 2 · Khao Yai" when it has a title. Days are numbered by position. */
+export function dayTitle(trip: Trip, dayId: string): string {
+  const index = trip.days.findIndex((d) => d.id === dayId);
+  const day = trip.days[index];
+  if (!day) return 'Day';
+  const label = day.label.trim();
+  return label ? `Day ${index + 1} · ${label}` : `Day ${index + 1}`;
+}
+
+/* ── editing ──────────────────────────────────────────────────────── */
+
+/** The id can be chosen by the caller, so it knows which day it made before React does. */
+export function addDay(trip: Trip, id: string = uid()): { trip: Trip; dayId: string } {
+  const day: TripDay = { id, label: '', stops: [] };
+  return { trip: { ...trip, days: [...trip.days, day] }, dayId: day.id };
+}
+
+/**
+ * Put a place on a day. With no day given, or no days yet, it goes on the first
+ * day — which is created on the spot. A trip only gets its first row in the
+ * database when somebody actually adds a place to it.
+ */
+export function addStop(
+  trip: Trip,
+  dayId: string | null,
+  place: { name: string; lat: number; lng: number; note?: string },
+): { trip: Trip; dayId: string; stopId: string } {
+  let next = trip;
+  let target = dayId && trip.days.some((d) => d.id === dayId) ? dayId : (trip.days[0]?.id ?? null);
+
+  if (!target) {
+    const made = addDay(next);
+    next = made.trip;
+    target = made.dayId;
+  }
+
+  const stop: TripStop = {
+    id: uid(),
+    name: place.name.trim() || 'Pinned place',
+    lat: place.lat,
+    lng: place.lng,
+    note: place.note ?? '',
+  };
+
+  return {
+    trip: {
+      ...next,
+      days: next.days.map((d) => (d.id === target ? { ...d, stops: [...d.stops, stop] } : d)),
+    },
+    dayId: target,
+    stopId: stop.id,
+  };
+}
+
+export function removeStop(trip: Trip, stopId: string): Trip {
+  return {
+    ...trip,
+    days: trip.days.map((d) => ({ ...d, stops: d.stops.filter((s) => s.id !== stopId) })),
+  };
+}
+
+export function updateStop(trip: Trip, stopId: string, patch: Partial<Omit<TripStop, 'id'>>): Trip {
+  return {
+    ...trip,
+    days: trip.days.map((d) => ({
+      ...d,
+      stops: d.stops.map((s) => (s.id === stopId ? { ...s, ...patch } : s)),
+    })),
+  };
+}
+
+/** Removing a day takes its stops with it; the UI asks first when there are any. */
+export function removeDay(trip: Trip, dayId: string): Trip {
+  return { ...trip, days: trip.days.filter((d) => d.id !== dayId) };
+}
+
+export function renameDay(trip: Trip, dayId: string, label: string): Trip {
+  return { ...trip, days: trip.days.map((d) => (d.id === dayId ? { ...d, label } : d)) };
+}
+
+/**
+ * Move a stop to a position on a day — the same day for a reorder, another day
+ * for a move. The index is where it lands in the destination after removal, and
+ * is clamped, so a stale drag can never lose a stop or duplicate one.
+ */
+export function moveStop(trip: Trip, stopId: string, toDayId: string, toIndex: number): Trip {
+  const from = trip.days.find((d) => d.stops.some((s) => s.id === stopId));
+  const stop = from?.stops.find((s) => s.id === stopId);
+  if (!from || !stop || !trip.days.some((d) => d.id === toDayId)) return trip;
+
+  const without = trip.days.map((d) => ({ ...d, stops: d.stops.filter((s) => s.id !== stopId) }));
+  return {
+    ...trip,
+    days: without.map((d) => {
+      if (d.id !== toDayId) return d;
+      const at = Math.max(0, Math.min(d.stops.length, Math.round(toIndex)));
+      return { ...d, stops: [...d.stops.slice(0, at), stop, ...d.stops.slice(at)] };
+    }),
+  };
+}
+
+export function setFuel(trip: Trip, patch: Partial<FuelSettings>): Trip {
+  return { ...trip, fuel: { ...trip.fuel, ...patch } };
+}
+
+/** Every stop on the trip, in driving order, with the day it belongs to. */
+export function allStops(trip: Trip): { stop: TripStop; dayId: string; dayIndex: number; index: number }[] {
+  return trip.days.flatMap((d, dayIndex) =>
+    d.stops.map((stop, index) => ({ stop, dayId: d.id, dayIndex, index })),
+  );
+}
+
+/* ── distance ─────────────────────────────────────────────────────── */
+
+type LatLng = { lat: number; lng: number };
+
+const EARTH_RADIUS_M = 6_371_008.8;
+
+/** Straight-line distance over the earth's surface, in metres. */
+export function haversineMeters(a: LatLng, b: LatLng): number {
+  const rad = (d: number) => (d * Math.PI) / 180;
+  const dLat = rad(b.lat - a.lat);
+  const dLng = rad(b.lng - a.lng);
+  const h =
+    Math.sin(dLat / 2) ** 2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLng / 2) ** 2;
+  return 2 * EARTH_RADIUS_M * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+
+/** Straight-line length of a path through these points, in order. */
+export function pathMeters(points: LatLng[]): number {
+  let total = 0;
+  for (let i = 1; i < points.length; i++) total += haversineMeters(points[i - 1], points[i]);
+  return total;
+}
+
+export function formatDistance(meters: number): string {
+  if (!Number.isFinite(meters) || meters < 0) return '—';
+  if (meters < 950) return `${Math.round(meters / 10) * 10} m`;
+  const km = meters / 1000;
+  return km < 100 ? `${km.toFixed(1)} km` : `${Math.round(km).toLocaleString('en-US')} km`;
+}
+
+export function formatDuration(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return '—';
+  const minutes = Math.max(1, Math.round(seconds / 60));
+  if (minutes < 60) return `${minutes} min`;
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  return m === 0 ? `${h} h` : `${h} h ${m} min`;
+}
+
+/* ── fuel ─────────────────────────────────────────────────────────── */
+
+export type FuelEstimate = {
+  litres: number;
+  /** Minor units, rounded to the nearest one — the figure that becomes an expense. */
+  cost: number;
+};
+
+/**
+ * What it costs to drive this far. Litres stay fractional for display; the cost
+ * is rounded once, at the end, so the expense it becomes is an exact integer like
+ * every other amount in the app.
+ *
+ * `step` is what to round to, in minor units — 100 rounds to whole baht. It is an
+ * estimate from a distance and a guess at the car's thirst, and ฿548.26 claims a
+ * precision nobody has; ฿548 does not. Pass 1 to keep every satang.
+ */
+export function fuelEstimate(
+  meters: number,
+  kmPerLitre: number,
+  pricePerLitre: number,
+  step = 1,
+): FuelEstimate | null {
+  if (!Number.isFinite(meters) || meters < 0) return null;
+  if (!Number.isFinite(kmPerLitre) || kmPerLitre <= 0) return null;
+  if (!Number.isFinite(pricePerLitre) || pricePerLitre < 0) return null;
+  const unit = Number.isFinite(step) && step >= 1 ? Math.round(step) : 1;
+  const litres = meters / 1000 / kmPerLitre;
+  return { litres, cost: Math.round((litres * pricePerLitre) / unit) * unit };
+}
+
+/* ── places people paste in ───────────────────────────────────────── */
+
+export type MapInput =
+  | { kind: 'coords'; lat: number; lng: number; name?: string }
+  | { kind: 'shortlink'; url: string }
+  | { kind: 'query'; q: string };
+
+const validLatLng = (lat: number, lng: number) =>
+  Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180 &&
+  !(lat === 0 && lng === 0);
+
+/** Short links that only say where they lead once followed. */
+const SHORT_HOSTS = new Set(['maps.app.goo.gl', 'goo.gl', 'g.co']);
+
+/**
+ * Turn whatever was typed or pasted into something the map can use: raw
+ * coordinates, a Google Maps link in any of the shapes it comes in, a short link
+ * that still needs following, or plain text to search for.
+ */
+export function parseMapInput(raw: string): MapInput | null {
+  const text = raw.trim();
+  if (!text) return null;
+
+  // "13.7563, 100.5018" — and the same with no space, or a semicolon
+  const pair = text.match(/^(-?\d{1,2}(?:\.\d+)?)\s*[,;]\s*(-?\d{1,3}(?:\.\d+)?)$/);
+  if (pair) {
+    const lat = Number(pair[1]);
+    const lng = Number(pair[2]);
+    if (validLatLng(lat, lng)) return { kind: 'coords', lat, lng };
+  }
+
+  let url: URL | null = null;
+  try {
+    url = new URL(text);
+  } catch {
+    url = null;
+  }
+  if (!url || !/^https?:$/.test(url.protocol)) return { kind: 'query', q: text };
+
+  const host = url.hostname.toLowerCase();
+  if (SHORT_HOSTS.has(host)) return { kind: 'shortlink', url: url.toString() };
+
+  const coords = coordsFromGoogleUrl(url);
+  if (coords) return { kind: 'coords', ...coords };
+
+  // A link with a search in it but no coordinates: search for the words.
+  const q = url.searchParams.get('q') ?? url.searchParams.get('query') ?? url.searchParams.get('destination');
+  if (q && q.trim()) return { kind: 'query', q: q.trim() };
+
+  const place = placeNameFromPath(url.pathname);
+  if (place) return { kind: 'query', q: place };
+
+  return null;
+}
+
+/** The place name in "/maps/place/Central+World/@13.74,100.53,17z". */
+function placeNameFromPath(pathname: string): string | undefined {
+  const m = pathname.match(/\/place\/([^/]+)/);
+  if (!m) return undefined;
+  try {
+    const name = decodeURIComponent(m[1].replace(/\+/g, ' ')).trim();
+    return name && !/^-?\d/.test(name) ? name : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function coordsFromGoogleUrl(url: URL): { lat: number; lng: number; name?: string } | null {
+  const name = placeNameFromPath(url.pathname);
+  const whole = decodeURIComponent(url.pathname + url.search + url.hash);
+
+  // The marker itself: "!3d13.7466!4d100.5393". More exact than the camera, so first.
+  const pin = whole.match(/!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)/);
+  if (pin && validLatLng(Number(pin[1]), Number(pin[2]))) {
+    return { lat: Number(pin[1]), lng: Number(pin[2]), name };
+  }
+
+  // Coordinates given as the query: ?q=13.74,100.53 and its relatives.
+  for (const key of ['q', 'query', 'll', 'destination', 'daddr', 'center']) {
+    const v = url.searchParams.get(key);
+    const m = v?.match(/^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$/);
+    if (m && validLatLng(Number(m[1]), Number(m[2]))) {
+      return { lat: Number(m[1]), lng: Number(m[2]), name };
+    }
+  }
+
+  // Where the camera was: "/@13.7466,100.5393,17z". Last, because it is only near.
+  const at = whole.match(/@(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/);
+  if (at && validLatLng(Number(at[1]), Number(at[2]))) {
+    return { lat: Number(at[1]), lng: Number(at[2]), name };
+  }
+
+  return null;
+}
+
+/* ── handing the drive to a navigation app ────────────────────────── */
+
+/** Google Maps takes an origin, a destination and at most this many stops between. */
+export const MAX_WAYPOINTS = 9;
+
+/**
+ * A link that opens the day in Google Maps with directions, ready to drive.
+ * Longer days are cut to the stops Google will take; the caller says so.
+ */
+export function directionsUrl(stops: LatLng[]): string | null {
+  if (stops.length === 0) return null;
+  const fmt = (p: LatLng) => `${p.lat.toFixed(6)},${p.lng.toFixed(6)}`;
+
+  if (stops.length === 1) {
+    return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(fmt(stops[0]))}`;
+  }
+
+  const origin = stops[0];
+  const destination = stops[stops.length - 1];
+  const middle = stops.slice(1, -1).slice(0, MAX_WAYPOINTS);
+  const params = new URLSearchParams({
+    api: '1',
+    travelmode: 'driving',
+    origin: fmt(origin),
+    destination: fmt(destination),
+  });
+  if (middle.length > 0) params.set('waypoints', middle.map(fmt).join('|'));
+  return `https://www.google.com/maps/dir/?${params.toString()}`;
+}
+
+/* ── from database rows ───────────────────────────────────────────── */
+
+export type TripDayRow = { id: string; label: string | null };
+export type TripStopRow = {
+  id: string;
+  day_id: string;
+  name: string | null;
+  lat: number | string;
+  lng: number | string;
+  note: string | null;
+};
+
+/**
+ * Fold rows — already in sort order — back into a trip. Shared by the signed-in
+ * loader and the share-link reader so the two cannot assemble a trip differently.
+ * A stop pointing at a day that is not in the list is dropped rather than shown
+ * floating on no day at all.
+ */
+export function tripFromRows(
+  days: TripDayRow[],
+  stops: TripStopRow[],
+  fuel: { kmPerLitre?: number | string | null; pricePerLitre?: number | string | null; expenseId?: string | null },
+): Trip {
+  const num = (v: number | string | null | undefined) => {
+    if (v === null || v === undefined || v === '') return null;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : null;
+  };
+
+  return {
+    days: days.map((d) => ({
+      id: d.id,
+      label: d.label ?? '',
+      stops: stops
+        .filter((s) => s.day_id === d.id)
+        .map((s) => ({
+          id: s.id,
+          name: s.name ?? '',
+          lat: Number(s.lat),
+          lng: Number(s.lng),
+          note: s.note ?? '',
+        }))
+        .filter((s) => Number.isFinite(s.lat) && Number.isFinite(s.lng)),
+    })),
+    fuel: {
+      kmPerLitre: num(fuel.kmPerLitre),
+      pricePerLitre: num(fuel.pricePerLitre),
+      expenseId: fuel.expenseId ?? null,
+    },
+  };
+}
+
+/* ── one day carries on from the last ────────────────────────────── */
+
+/** Closer than this to the day's first stop, and the carry-over is the same place. */
+const SAME_PLACE_M = 150;
+
+/**
+ * Where each day's driving starts from, if not from its own first stop: the last
+ * place of the most recent day before it that had any. On a road trip Day 2 sets
+ * off from wherever Day 1 ended — the hotel — and that drive has to be counted
+ * somewhere, or the fuel comes out short. Null for the first day, for an empty
+ * day, and when the day already begins at that same place.
+ */
+export function dayOrigins(trip: Trip): (TripStop | null)[] {
+  let previous: TripStop | null = null;
+  return trip.days.map((day) => {
+    let origin: TripStop | null = null;
+    if (previous && day.stops.length > 0 && haversineMeters(previous, day.stops[0]) > SAME_PLACE_M) {
+      origin = previous;
+    }
+    if (day.stops.length > 0) previous = day.stops[day.stops.length - 1];
+    return origin;
+  });
+}
+
+/** The points a day is driven through: where it sets off from, then its own stops. */
+export function dayRoutePoints(day: TripDay, origin: TripStop | null): TripStop[] {
+  return origin ? [origin, ...day.stops] : day.stops;
+}

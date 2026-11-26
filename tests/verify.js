@@ -1037,5 +1037,7 @@ section('repayments — what reaches the database');
     : fail(`orphan repayment emitted ${JSON.stringify(orphanOps)}`);
 }
 
+require('./trip.js')({ ok, fail, section, rnd, ri });
+
 console.log(fails === 0 ? '\nALL GREEN\n' : `\n${fails} FAILURE(S)\n`);
 process.exit(fails ? 1 : 0);

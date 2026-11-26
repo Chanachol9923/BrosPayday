@@ -82,6 +82,8 @@ import { PeoplePanel } from '@/components/PeoplePanel';
 import { ExpenseList } from '@/components/ExpenseList';
 import { ExpenseSheet } from '@/components/ExpenseSheet';
 import { Results } from '@/components/Results';
+import { TripView } from '@/components/TripView';
+import { setFuel } from '@/lib/trip';
 import { Proof } from '@/components/Proof';
 import { ProfileSheet } from '@/components/ProfileSheet';
 import { HistorySheet } from '@/components/HistorySheet';
@@ -95,6 +97,8 @@ import { PayQrSheet } from '@/components/PayQrSheet';
 import { Avatar } from '@/components/Avatar';
 import {
   Bookmark,
+  MapIcon,
+  Receipt,
   Chevron,
   Clock,
   Copy,
@@ -107,7 +111,8 @@ import {
   X,
 } from '@/components/Icons';
 
-type SheetState = { draft: Item; isNew: boolean } | null;
+/** `fuel` marks an expense drafted from the road trip, so saving it links the two. */
+type SheetState = { draft: Item; isNew: boolean; fuel?: boolean } | null;
 type Modal = null | 'profiles' | 'history' | 'presets' | 'share' | 'opencode' | 'access';
 
 const MODE_KEY = 'brospayday.mode';
@@ -116,7 +121,7 @@ const MIGRATED_KEY = 'brospayday.migrated';
 export default function Page() {
   const [store, setStore] = useState<Store>(placeholderStore);
   const [loaded, setLoaded] = useState(false);
-  const [view, setView] = useState<'setup' | 'results'>('setup');
+  const [view, setView] = useState<'setup' | 'results' | 'trip'>('setup');
   const [sheet, setSheet] = useState<SheetState>(null);
   const [modal, setModal] = useState<Modal>(null);
   const [incoming, setIncoming] = useState<SharedParty | null>(null);
@@ -291,7 +296,7 @@ export default function Page() {
       local.current[pr.id],
       ...(local.history[pr.id] ?? []),
     ]);
-    const worthMoving = mine.filter((pt) => pt && pt.items.length > 0) as Party[];
+    const worthMoving = mine.filter((pt) => pt && isWorthKeeping(pt)) as Party[];
 
     localStorage.setItem(MIGRATED_KEY, 'asked');
     if (worthMoving.length === 0) return;
@@ -421,6 +426,7 @@ export default function Page() {
     return () => clearTimeout(timer);
   }, [party, shareMode]);
   const cur = currencyOf(party.currencyCode);
+  const tripStopCount = (party.trip?.days ?? []).reduce((n, d) => n + d.stops.length, 0);
 
   const hues = useMemo(() => {
     const map: Record<string, number> = {};
@@ -648,17 +654,50 @@ export default function Page() {
     });
   };
 
+  /**
+   * The road trip hands its fuel over as a draft. It goes through the same sheet
+   * as any expense — who filled up, who shares — because that is a decision the
+   * map cannot make. If the fuel is already on the bill, that expense is opened
+   * with the new figure rather than a second one being made.
+   */
+  const openFuelExpense = (draft: { name: string; amount: number }) => {
+    const linked = party.items.find((i) => i.id === party.trip.fuel.expenseId);
+    if (linked) {
+      setSheet({ isNew: false, fuel: true, draft: { ...linked, name: draft.name, amount: draft.amount } });
+      return;
+    }
+    const lastPayer = party.items.length > 0 ? party.items[party.items.length - 1].payerId : null;
+    setSheet({
+      isNew: true,
+      fuel: true,
+      draft: {
+        id: uid(),
+        name: draft.name,
+        amount: draft.amount,
+        payerId:
+          lastPayer && party.people.some((p) => p.id === lastPayer) ? lastPayer : (party.people[0]?.id ?? null),
+        bearerIds: party.people.map((p) => p.id),
+        weights: {},
+        extras: {},
+      },
+    });
+  };
+
   const openExpense = (id: string) => {
     const item = party.items.find((i) => i.id === id);
     if (item) setSheet({ draft: item, isNew: false });
   };
 
   const saveExpense = (item: Item) => {
+    const fromTrip = !!sheet?.fuel;
     updateParty((p) => ({
       ...p,
       items: p.items.some((i) => i.id === item.id)
         ? p.items.map((i) => (i.id === item.id ? item : i))
         : [...p.items, item],
+      // Remember which expense the fuel became, so pressing the button again
+      // updates it instead of adding a second one.
+      trip: fromTrip ? setFuel(p.trip, { expenseId: item.id }) : p.trip,
     }));
     setSuggestions((prev) => prev.filter((n) => n.toLowerCase() !== item.name.trim().toLowerCase()));
     setSheet(null);
@@ -667,7 +706,11 @@ export default function Page() {
   const deleteExpense = () => {
     if (!sheet) return;
     const id = sheet.draft.id;
-    updateParty((p) => ({ ...p, items: p.items.filter((i) => i.id !== id) }));
+    updateParty((p) => ({
+      ...p,
+      items: p.items.filter((i) => i.id !== id),
+      trip: p.trip.fuel.expenseId === id ? setFuel(p.trip, { expenseId: null }) : p.trip,
+    }));
     setSheet(null);
   };
 
@@ -1154,7 +1197,54 @@ export default function Page() {
           Result
           <span className="count">{result.transfers.length}</span>
         </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={view === 'trip'}
+          onClick={() => setView('trip')}
+        >
+          <MapIcon size={15} />
+          Road Trip
+          {tripStopCount > 0 && <span className="count">{tripStopCount}</span>}
+        </button>
       </nav>
+
+      {/* On a wide screen the bill is one view, so there are two choices, not three. */}
+      <nav className="mode-switch" role="tablist" aria-label="Sections">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={view !== 'trip'}
+          onClick={() => setView('setup')}
+        >
+          <Receipt size={16} />
+          Bill
+          <span className="count">{party.items.length}</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={view === 'trip'}
+          onClick={() => setView('trip')}
+        >
+          <MapIcon size={16} />
+          Road Trip
+          {tripStopCount > 0 && <span className="count">{tripStopCount}</span>}
+        </button>
+      </nav>
+
+      {view === 'trip' && (
+        <TripView
+          trip={party.trip}
+          peopleCount={party.people.length}
+          currencyCode={party.currencyCode}
+          readOnly={readOnly}
+          fuelExpenseAmount={party.items.find((i) => i.id === party.trip.fuel.expenseId)?.amount ?? null}
+          onChange={(fn) => updateParty((p) => ({ ...p, trip: fn(p.trip) }))}
+          onFuelExpense={openFuelExpense}
+          onToast={setToast}
+        />
+      )}
 
       <main className="columns">
         <div className="col-setup">
@@ -1218,7 +1308,7 @@ export default function Page() {
         </div>
       </main>
 
-      <div className="dock" hidden={readOnly}>
+      <div className="dock" hidden={readOnly || view === 'trip'}>
         <div className="dock-inner">
           {view === 'setup' ? (
             <button

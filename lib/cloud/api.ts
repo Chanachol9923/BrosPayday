@@ -2,6 +2,7 @@
 
 import type { Party, Payee, Preset } from '../types';
 import type { RowOp } from './diff';
+import { tripFromRows, type TripDayRow, type TripStopRow } from '../trip';
 import { supabase } from '../supabase/client';
 
 /**
@@ -99,6 +100,9 @@ type PartyRow = {
   title: string;
   party_date: string;
   currency_code: string;
+  fuel_km_per_litre: number | null;
+  fuel_price_per_litre: number | null;
+  fuel_expense_id: string | null;
   archived_at: string | null;
   created_at: string;
   updated_at: string;
@@ -120,15 +124,17 @@ export async function loadGroup(groupId: string): Promise<GroupData> {
   const partyRows = (partiesRes.data ?? []) as PartyRow[];
   const partyIds = partyRows.map((p) => p.id);
 
-  const [peopleRes, expenseRes, shareRes, photoRes, repayRes] =
+  const [peopleRes, expenseRes, shareRes, photoRes, repayRes, dayRes, stopRes] =
     partyIds.length === 0
-      ? [{ data: [] }, { data: [] }, { data: [] }, { data: [] }, { data: [] }]
+      ? [{ data: [] }, { data: [] }, { data: [] }, { data: [] }, { data: [] }, { data: [] }, { data: [] }]
       : await Promise.all([
           db.from('party_people').select('*').in('party_id', partyIds).order('sort_order'),
           db.from('expenses').select('*').in('party_id', partyIds).order('sort_order'),
           db.from('expense_shares').select('*'),
           db.from('photos').select('*').in('party_id', partyIds),
           db.from('repayments').select('*').in('party_id', partyIds),
+          db.from('trip_days').select('*').in('party_id', partyIds).order('sort_order'),
+          db.from('trip_stops').select('*').in('party_id', partyIds).order('sort_order'),
         ]);
 
   const sharesByExpense = new Map<string, { person_id: string; weight: number; extra: number }[]>();
@@ -209,6 +215,16 @@ export async function loadGroup(groupId: string): Promise<GroupData> {
       if (r.party_id === row.id) repayments[`${r.from_person}>${r.to_person}`] = Number(r.amount_paid);
     }
 
+    const trip = tripFromRows(
+      ((dayRes.data ?? []) as (TripDayRow & { party_id: string })[]).filter((d) => d.party_id === row.id),
+      ((stopRes.data ?? []) as (TripStopRow & { party_id: string })[]).filter((t) => t.party_id === row.id),
+      {
+        kmPerLitre: row.fuel_km_per_litre,
+        pricePerLitre: row.fuel_price_per_litre,
+        expenseId: row.fuel_expense_id,
+      },
+    );
+
     return {
       id: row.id,
       title: row.title,
@@ -218,6 +234,7 @@ export async function loadGroup(groupId: string): Promise<GroupData> {
       items,
       photos,
       repayments,
+      trip,
       createdAt: new Date(row.created_at).getTime(),
       updatedAt: new Date(row.updated_at).getTime(),
     };
@@ -284,6 +301,9 @@ export async function applyOps(ops: RowOp[], ctx: { groupId: string; userId: str
           title: op.party.title,
           party_date: op.party.date,
           currency_code: op.party.currencyCode,
+          fuel_km_per_litre: op.party.trip?.fuel.kmPerLitre ?? null,
+          fuel_price_per_litre: op.party.trip?.fuel.pricePerLitre ?? null,
+          fuel_expense_id: op.party.trip?.fuel.expenseId ?? null,
           archived_at: ctx.archivedIds.has(op.party.id) ? new Date().toISOString() : null,
           created_by: ctx.userId,
           updated_at: new Date().toISOString(),
@@ -357,6 +377,39 @@ export async function applyOps(ops: RowOp[], ctx: { groupId: string; userId: str
           w: op.photo.w,
           h: op.photo.h,
           created_by: ctx.userId,
+        });
+        if (error) throw error;
+        return;
+      }
+
+      case 'trip_days': {
+        if (op.op === 'delete') {
+          const { error } = await db.from('trip_days').delete().eq('id', op.id);
+          if (error) throw error;
+          return;
+        }
+        const { error } = await db
+          .from('trip_days')
+          .upsert({ id: op.id, party_id: op.partyId, label: op.label, sort_order: op.order });
+        if (error) throw error;
+        return;
+      }
+
+      case 'trip_stops': {
+        if (op.op === 'delete') {
+          const { error } = await db.from('trip_stops').delete().eq('id', op.id);
+          if (error) throw error;
+          return;
+        }
+        const { error } = await db.from('trip_stops').upsert({
+          id: op.id,
+          party_id: op.partyId,
+          day_id: op.dayId,
+          name: op.stop.name,
+          lat: op.stop.lat,
+          lng: op.stop.lng,
+          note: op.stop.note,
+          sort_order: op.order,
         });
         if (error) throw error;
         return;
@@ -442,6 +495,8 @@ export function subscribeToGroup(groupId: string, onChange: () => void): () => v
     .on('postgres_changes', { event: '*', schema: 'public', table: 'expense_shares' }, onChange)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'photos' }, onChange)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'repayments' }, onChange)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'trip_days' }, onChange)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'trip_stops' }, onChange)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'payees' }, onChange)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'presets' }, onChange)
     .subscribe();
@@ -506,7 +561,17 @@ export async function readSharedParty(token: string): Promise<SharedPartyView | 
 
   const raw = data as {
     role: 'view' | 'edit';
-    party: { id: string; title: string; party_date: string; currency_code: string; created_at: string; updated_at: string };
+    party: {
+      id: string;
+      title: string;
+      party_date: string;
+      currency_code: string;
+      created_at: string;
+      updated_at: string;
+      fuel_km_per_litre?: number | null;
+      fuel_price_per_litre?: number | null;
+      fuel_expense_id?: string | null;
+    };
     people: { id: string; name: string }[];
     expenses: {
       id: string;
@@ -518,6 +583,8 @@ export async function readSharedParty(token: string): Promise<SharedPartyView | 
     photos: { id: string; expense_id: string | null; bytes: number; w: number; h: number; created_at: string }[];
     repayments?: { from_person: string; to_person: string; amount_paid: number }[];
     payees?: { name: string; promptpay_id: string | null }[];
+    trip_days?: TripDayRow[];
+    trip_stops?: TripStopRow[];
   };
 
   return {
@@ -562,6 +629,11 @@ export async function readSharedParty(token: string): Promise<SharedPartyView | 
       repayments: Object.fromEntries(
         (raw.repayments ?? []).map((r) => [`${r.from_person}>${r.to_person}`, Number(r.amount_paid)]),
       ),
+      trip: tripFromRows(raw.trip_days ?? [], raw.trip_stops ?? [], {
+        kmPerLitre: raw.party.fuel_km_per_litre,
+        pricePerLitre: raw.party.fuel_price_per_litre,
+        expenseId: raw.party.fuel_expense_id,
+      }),
       createdAt: new Date(raw.party.created_at).getTime(),
       updatedAt: new Date(raw.party.updated_at).getTime(),
     },
@@ -588,11 +660,37 @@ export async function writeSharedParty(token: string, ops: RowOp[]): Promise<voi
         o.table === 'expenses' ||
         o.table === 'expense_shares' ||
         o.table === 'party_people' ||
-        o.table === 'repayments',
+        o.table === 'repayments' ||
+        o.table === 'trip_days' ||
+        o.table === 'trip_stops' ||
+        // a link may not rename the event, but it may set what the fuel costs
+        (o.table === 'parties' && o.op === 'upsert'),
     )
     .map((o) => {
       if (o.table === 'expenses' && o.op === 'upsert') {
         return { table: o.table, op: o.op, id: o.id, order: o.order, item: o.item };
+      }
+      if (o.table === 'trip_stops' && o.op === 'upsert') {
+        return {
+          table: o.table,
+          op: o.op,
+          id: o.id,
+          dayId: o.dayId,
+          order: o.order,
+          name: o.stop.name,
+          lat: o.stop.lat,
+          lng: o.stop.lng,
+          note: o.stop.note,
+        };
+      }
+      if (o.table === 'parties' && o.op === 'upsert') {
+        const fuel = o.party.trip?.fuel;
+        return {
+          table: 'party_fuel',
+          kmPerLitre: fuel?.kmPerLitre ?? '',
+          pricePerLitre: fuel?.pricePerLitre ?? '',
+          expenseId: fuel?.expenseId ?? '',
+        };
       }
       return o;
     });

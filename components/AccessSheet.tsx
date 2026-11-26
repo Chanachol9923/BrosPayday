@@ -78,6 +78,12 @@ function describe(entry: LogEntry, currency: string): React.ReactNode {
           recorded {what} as paid{money}
         </>
       );
+    case 'added_stop':
+      return <>added {what} to the road trip</>;
+    case 'removed_stop':
+      return <>took {what} off the road trip</>;
+    case 'renamed_stop':
+      return <>renamed a stop to {what}</>;
     case 'removed_member':
       return <>removed {what} from this event</>;
     case 'restored_member':

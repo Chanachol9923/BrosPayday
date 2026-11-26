@@ -1,4 +1,5 @@
 import type { Party, Payee, Person, PhotoMeta, Preset, Profile, Store } from './types';
+import { emptyTrip, tripHasStops } from './trip';
 import { uid } from './format';
 
 const KEY = 'brospayday.store.v2';
@@ -56,6 +57,7 @@ export function newParty(currencyCode = 'THB'): Party {
     items: [],
     photos: [],
     repayments: {},
+    trip: emptyTrip(),
     createdAt: now,
     updatedAt: now,
   };
@@ -63,7 +65,8 @@ export function newParty(currencyCode = 'THB'): Party {
 
 /** A party is worth archiving once money has been entered. */
 export function isWorthKeeping(p: Party | null | undefined): boolean {
-  return !!p && p.items.length > 0;
+  // A planned road trip is worth keeping even before anybody has spent anything.
+  return !!p && (p.items.length > 0 || tripHasStops(p.trip));
 }
 
 export function partyLabel(p: Party): string {
@@ -125,6 +128,9 @@ function coerce(raw: unknown): Store | null {
       if (!party) continue;
       if (!Array.isArray(party.photos)) party.photos = [];
       if (!party.repayments || typeof party.repayments !== 'object') party.repayments = {};
+      // Parties saved before road trips existed.
+      if (!party.trip || !Array.isArray(party.trip.days)) party.trip = emptyTrip();
+      if (!party.trip.fuel) party.trip.fuel = emptyTrip().fuel;
       // Expenses saved before anyone could carry part of one alone.
       for (const item of party.items ?? []) {
         if (!item.weights || typeof item.weights !== 'object') item.weights = {};
@@ -158,6 +164,7 @@ function migrateLegacy(): Store | null {
         items: old.items,
         photos: [],
         repayments: {},
+        trip: emptyTrip(),
         createdAt: now,
         updatedAt: now,
       },
@@ -454,6 +461,7 @@ export function placeholderStore(): Store {
     items: [],
     photos: [],
     repayments: {},
+    trip: emptyTrip(),
     createdAt: 0,
     updatedAt: 0,
   };

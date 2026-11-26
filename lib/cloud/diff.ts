@@ -1,4 +1,4 @@
-import type { Party, Payee, Person, PhotoMeta, Preset, Item } from '../types';
+import type { Party, Payee, Person, PhotoMeta, Preset, Item, TripStop } from '../types';
 
 /**
  * Turning a changed app state into row-level database writes.
@@ -30,6 +30,18 @@ export type RowOp =
   | { table: 'repayments'; op: 'delete'; partyId: string; fromId: string; toId: string }
   | { table: 'photos'; op: 'upsert'; id: string; partyId: string; photo: PhotoMeta }
   | { table: 'photos'; op: 'delete'; id: string }
+  | { table: 'trip_days'; op: 'upsert'; id: string; partyId: string; label: string; order: number }
+  | { table: 'trip_days'; op: 'delete'; id: string }
+  | {
+      table: 'trip_stops';
+      op: 'upsert';
+      id: string;
+      partyId: string;
+      dayId: string;
+      stop: TripStop;
+      order: number;
+    }
+  | { table: 'trip_stops'; op: 'delete'; id: string }
   | { table: 'presets'; op: 'upsert'; id: string; preset: Preset }
   | { table: 'presets'; op: 'delete'; id: string }
   | { table: 'payees'; op: 'upsert'; key: string; payee: Payee }
@@ -39,7 +51,81 @@ const byId = <T extends { id: string }>(list: readonly T[]): Map<string, T> =>
   new Map(list.map((x) => [x.id, x]));
 
 function partyMetaChanged(a: Party, b: Party): boolean {
-  return a.title !== b.title || a.date !== b.date || a.currencyCode !== b.currencyCode;
+  const fa = a.trip?.fuel;
+  const fb = b.trip?.fuel;
+  return (
+    a.title !== b.title ||
+    a.date !== b.date ||
+    a.currencyCode !== b.currencyCode ||
+    (fa?.kmPerLitre ?? null) !== (fb?.kmPerLitre ?? null) ||
+    (fa?.pricePerLitre ?? null) !== (fb?.pricePerLitre ?? null) ||
+    (fa?.expenseId ?? null) !== (fb?.expenseId ?? null)
+  );
+}
+
+/**
+ * Days, then stops. Ordered so a batch never points at something not yet there:
+ * a day is written before the stops on it, and removed only after any stop that
+ * was moved off it has landed somewhere else. Reordering rewrites the rows whose
+ * position changed and no others, so two people adding places to different days
+ * write to different rows.
+ */
+function tripOps(prev: Party | null, next: Party): RowOp[] {
+  const dayUpserts: RowOp[] = [];
+  const stopUpserts: RowOp[] = [];
+  const stopDeletes: RowOp[] = [];
+  const dayDeletes: RowOp[] = [];
+
+  const prevDays = prev?.trip?.days ?? [];
+  const nextDays = next.trip?.days ?? [];
+
+  const oldDay = new Map(prevDays.map((d, order) => [d.id, { d, order }] as const));
+  const oldStop = new Map(
+    prevDays.flatMap((d) => d.stops.map((s, order) => [s.id, { s, dayId: d.id, order }] as const)),
+  );
+  const liveDays = new Set(nextDays.map((d) => d.id));
+  const liveStops = new Set(nextDays.flatMap((d) => d.stops.map((s) => s.id)));
+
+  nextDays.forEach((day, order) => {
+    const was = oldDay.get(day.id);
+    if (!was || was.d.label !== day.label || was.order !== order) {
+      dayUpserts.push({ table: 'trip_days', op: 'upsert', id: day.id, partyId: next.id, label: day.label, order });
+    }
+
+    day.stops.forEach((stop, stopOrder) => {
+      const before = oldStop.get(stop.id);
+      const changed =
+        !before ||
+        before.dayId !== day.id ||
+        before.order !== stopOrder ||
+        before.s.name !== stop.name ||
+        before.s.lat !== stop.lat ||
+        before.s.lng !== stop.lng ||
+        before.s.note !== stop.note;
+      if (changed) {
+        stopUpserts.push({
+          table: 'trip_stops',
+          op: 'upsert',
+          id: stop.id,
+          partyId: next.id,
+          dayId: day.id,
+          stop,
+          order: stopOrder,
+        });
+      }
+    });
+  });
+
+  for (const [id, { dayId }] of oldStop) {
+    // A stop on a day that is itself going is removed by the cascade; deleting
+    // it here too would only be a second write for the same thing.
+    if (!liveStops.has(id) && liveDays.has(dayId)) stopDeletes.push({ table: 'trip_stops', op: 'delete', id });
+  }
+  for (const day of prevDays) {
+    if (!liveDays.has(day.id)) dayDeletes.push({ table: 'trip_days', op: 'delete', id: day.id });
+  }
+
+  return [...dayUpserts, ...stopUpserts, ...stopDeletes, ...dayDeletes];
 }
 
 function peopleOps(prev: Party | null, next: Party): RowOp[] {
@@ -168,6 +254,7 @@ export function diffParty(prev: Party | null, next: Party | null): RowOp[] {
   }
 
   ops.push(...peopleOps(sameParty, next));
+  ops.push(...tripOps(sameParty, next));
   ops.push(...expenseOps(sameParty, next));
   ops.push(...photoOps(sameParty, next));
   ops.push(...repaymentOps(sameParty, next));

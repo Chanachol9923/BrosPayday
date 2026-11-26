@@ -2427,6 +2427,21 @@ input[readonly]::placeholder { color: var(--text-faint); }
   font-weight: 750;
 }
 .trip-result-note { padding: 10px 11px; font-size: 13px; color: var(--text-faint); }
+/* The way round OpenStreetMap not knowing a place. Pinned to the bottom of the
+   list, where the eye goes after scanning results that are not it. */
+.trip-result-help {
+  order: 99;
+  margin: 4px;
+  padding: 10px 11px;
+  border-radius: 10px;
+  background: var(--accent-dim);
+  border: 1px solid color-mix(in srgb, var(--accent) 22%, transparent);
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text-dim);
+}
+.trip-result-help b { color: var(--text); }
+.trip-results { display: flex; flex-direction: column; }
 
 /* empty */
 .trip-empty {

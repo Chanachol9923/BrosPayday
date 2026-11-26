@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "next lint",
-    "verify": "tsc lib/split.ts lib/format.ts lib/types.ts lib/share.ts lib/store.ts lib/promptpay.ts lib/cloud/diff.ts lib/trip.ts --outDir .verify --rootDir lib --module commonjs --target es2020 --skipLibCheck --esModuleInterop && node tests/verify.js",
+    "verify": "tsc lib/split.ts lib/format.ts lib/types.ts lib/share.ts lib/store.ts lib/promptpay.ts lib/cloud/diff.ts lib/trip.ts lib/pluscode.ts --outDir .verify --rootDir lib --module commonjs --target es2020 --skipLibCheck --esModuleInterop && node tests/verify.js",
     "verify:rls": "node scripts/run-sql.js supabase/tests/rls.sql && node scripts/run-sql.js supabase/tests/event_codes.sql && node scripts/run-sql.js supabase/tests/delete.sql && node scripts/run-sql.js supabase/tests/access_log.sql && node scripts/run-sql.js supabase/tests/repayments.sql && node scripts/run-sql.js supabase/tests/personal_amounts.sql && node scripts/run-sql.js supabase/tests/permissions.sql && node scripts/run-sql.js supabase/tests/road_trip.sql",
     "verify:db": "node scripts/verify-db-local.mjs ."
   },

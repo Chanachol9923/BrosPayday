@@ -1,5 +1,6 @@
 import type { FuelSettings, Trip, TripDay, TripStop } from './types';
 import { uid } from './format';
+import { decode as decodePlusCode, findPlusCode } from './pluscode';
 
 /**
  * The road trip, as data. Everything here is pure — no map, no network — so the
@@ -207,6 +208,8 @@ export function fuelEstimate(
 export type MapInput =
   | { kind: 'coords'; lat: number; lng: number; name?: string }
   | { kind: 'shortlink'; url: string }
+  /** A short plus code: complete it from the town written after it. */
+  | { kind: 'pluscode'; code: string; locality: string }
   | { kind: 'query'; q: string };
 
 const validLatLng = (lat: number, lng: number) =>
@@ -224,6 +227,16 @@ const SHORT_HOSTS = new Set(['maps.app.goo.gl', 'goo.gl', 'g.co']);
 export function parseMapInput(raw: string): MapInput | null {
   const text = raw.trim();
   if (!text) return null;
+
+  // A plus code, as Google Maps shows under every place: "67P9+HV สาริกา นครนายก".
+  // Many small places are on Google and nowhere else, and this is the part of a
+  // Google listing anyone can copy.
+  const plus = findPlusCode(text);
+  if (plus?.kind === 'full') {
+    const at = decodePlusCode(plus.code);
+    if (at) return { kind: 'coords', lat: at.lat, lng: at.lng };
+  }
+  if (plus?.kind === 'short') return { kind: 'pluscode', code: plus.code, locality: plus.locality };
 
   // "13.7563, 100.5018" — and the same with no space, or a semicolon
   const pair = text.match(/^(-?\d{1,2}(?:\.\d+)?)\s*[,;]\s*(-?\d{1,3}(?:\.\d+)?)$/);

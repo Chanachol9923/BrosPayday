@@ -40,6 +40,7 @@ import {
   type Place,
   type Route,
 } from '@/lib/geo';
+import { decode as decodePlusCode, recoverNearest } from '@/lib/pluscode';
 import type { MapDay, MapStyle } from './TripMap';
 import { Sheet } from './Sheet';
 import {
@@ -254,6 +255,15 @@ export function TripView({
   useEffect(() => {
     const input = parseMapInput(query);
     setSearchNote(null);
+
+    // A plus code is acted on once typing pauses, like a search — so typing the
+    // town after it letter by letter does not look the town up at every letter.
+    if (input?.kind === 'pluscode') {
+      setResults([]);
+      const timer = setTimeout(() => void takeInput(query), 650);
+      return () => clearTimeout(timer);
+    }
+
     if (!input || input.kind !== 'query') {
       setResults([]);
       setSearching(false);
@@ -292,6 +302,29 @@ export function TripView({
     if (input.kind === 'coords') {
       setQuery('');
       void considerPoint(input.lat, input.lng, input.name);
+      return;
+    }
+
+    if (input.kind === 'pluscode') {
+      // The town after the code says roughly where; the code says exactly where.
+      setSearching(true);
+      setSearchNote(`Finding ${input.locality}…`);
+      let town: Place | undefined;
+      try {
+        town = (await searchPlaces(input.locality, bias))[0];
+      } catch {
+        town = undefined;
+      }
+      setSearching(false);
+      const full = town ? recoverNearest(input.code, town.lat, town.lng) : null;
+      const at = full ? decodePlusCode(full) : null;
+      if (at) {
+        setQuery('');
+        setSearchNote(null);
+        void considerPoint(at.lat, at.lng);
+      } else {
+        setSearchNote(`Could not place “${input.locality}”. Paste the Google Maps link instead.`);
+      }
       return;
     }
 
@@ -627,6 +660,13 @@ export function TripView({
               <div className="trip-results" role="listbox">
                 {searching && results.length === 0 && <div className="trip-result-note">Searching…</div>}
                 {searchNote && <div className="trip-result-note">{searchNote}</div>}
+                {!searching && (
+                  <div className="trip-result-help">
+                    <b>Not on the list?</b> Small places are often on Google Maps only. Open the place
+                    there and either tap <b>Share → Copy link</b>, or copy its plus code (like{' '}
+                    <span className="num">67P9+HV Sarika</span>), and paste it here.
+                  </div>
+                )}
                 {results.map((place) => (
                   <button
                     type="button"

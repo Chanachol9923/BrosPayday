@@ -264,6 +264,63 @@ module.exports = function tripSuite({ ok, fail, section, rnd, ri }) {
       : fail('impossible coordinates were accepted');
   }
 
+  /* ── plus codes, for places only Google knows ──────────────────────── */
+  section('road trip — plus codes');
+  {
+    const P = require('../.verify/pluscode.js');
+    const close = (a, lat, lng) => a && Math.abs(a.lat - lat) < 1e-6 && Math.abs(a.lng - lng) < 1e-6;
+
+    close(P.decode('8FVC9G8F+6X'), 47.3655625, 8.5249375) && close(P.decode('7FG49Q00+'), 20.375, 2.775)
+      ? ok('full codes decode to the published centres (Zurich, and a padded code)')
+      : fail(`decode: ${JSON.stringify([P.decode('8FVC9G8F+6X'), P.decode('7FG49Q00+')])}`);
+
+    P.recoverNearest('9QCJ+2VX', 51.3708675, -1.217765625) === '9C3W9QCJ+2VX'
+      ? ok('a short code is completed from a nearby point exactly as the specification’s own example')
+      : fail(`recover gave ${P.recoverNearest('9QCJ+2VX', 51.3708675, -1.217765625)}`);
+
+    // The homestay that OpenStreetMap does not have: 67P9+HV, Sarika, Nakhon Nayok.
+    // Anchored on Nakhon Nayok town, it lands north-east of town near Wat Sri Wan.
+    const full = P.recoverNearest('67P9+HV', 14.2057, 101.213);
+    const at = full && P.decode(full);
+    full === '7P6367P9+HV' && close(at, 14.2364375, 101.2696875)
+      ? ok(`67P9+HV near Nakhon Nayok is ${full}: ${at.lat.toFixed(5)}, ${at.lng.toFixed(5)}`)
+      : fail(`homestay code gave ${full} ${JSON.stringify(at)}`);
+
+    // A four-character short code repeats every degree (about 110 km). Any town
+    // within half a degree finds the same place; that is the whole bargain.
+    const a = P.decode(P.recoverNearest('67P9+HV', 14.68, 101.74));
+    const b = P.decode(P.recoverNearest('67P9+HV', 13.78, 100.81));
+    close(a, 14.2364375, 101.2696875) && close(b, 14.2364375, 101.2696875)
+      ? ok('a town anywhere up to half a degree away on either side finds the same place')
+      : fail(`edge recovery: ${JSON.stringify([a, b])}`);
+
+    // Shorten the code of any point to its last six characters, recover it from
+    // a town up to ~45 km from the place, and land in the same 14 m square.
+    let bad = 0;
+    for (let i = 0; i < 3000; i++) {
+      const own = P.encode(rnd() * 150 - 75, rnd() * 340 - 170);
+      const place = P.decode(own);
+      const town = { lat: place.lat + (rnd() - 0.5) * 0.9, lng: place.lng + (rnd() - 0.5) * 0.9 };
+      if (P.recoverNearest(own.slice(4), town.lat, town.lng) !== own) bad++;
+    }
+    bad === 0
+      ? ok('3,000 random places: a short code completed from a town up to ±45 km away comes back to the same place')
+      : fail(`${bad} recoveries landed in the wrong cell`);
+
+    const valid = ['67P9+HV', '7P6367P9+HV', '7FG49Q00+', 'CJ+2V', '8FVC9G8F+6X'];
+    const invalid = ['67P9+H', 'ABC+DE', '1234+56', '7FG40Q00+', '+HV', '6+P9HV', '67P9HV'];
+    valid.every((c) => P.isValid(c)) && invalid.every((c) => !P.isValid(c))
+      ? ok('codes are checked: wrong letters, misplaced “+”, odd padding and one-digit tails are refused')
+      : fail(`validity: ${[...valid.filter((c) => !P.isValid(c)), ...invalid.filter((c) => P.isValid(c))]}`);
+
+    JSON.stringify(T.parseMapInput('67P9+HV สาริกา อำเภอเมืองนครนายก นครนายก')) ===
+      JSON.stringify({ kind: 'pluscode', code: '67P9+HV', locality: 'สาริกา อำเภอเมืองนครนายก นครนายก' }) &&
+    T.parseMapInput('7P6367P9+HV').kind === 'coords' &&
+    T.parseMapInput('67P9+HV').kind === 'query'
+      ? ok('pasted from Google, a code with its town is understood; a full code is a place by itself')
+      : fail(`parse: ${JSON.stringify(T.parseMapInput('67P9+HV สาริกา อำเภอเมืองนครนายก นครนายก'))}`);
+  }
+
   /* ── handing the day to a navigation app ───────────────────────────── */
   section('road trip — navigate');
   {

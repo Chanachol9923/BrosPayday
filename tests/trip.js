@@ -333,6 +333,57 @@ module.exports = function tripSuite({ ok, fail, section, rnd, ri }) {
       : fail(`parse: ${JSON.stringify(T.parseMapInput('67P9+HV สาริกา อำเภอเมืองนครนายก นครนายก'))}`);
   }
 
+  /* ── places used before ────────────────────────────────────────────── */
+  section('road trip — places used before');
+  {
+    const hotel = { name: 'บ้านทอตะวัน', lat: 14.2363768, lng: 101.2696981 };
+    let trip = T.addStop(T.emptyTrip(), null, { name: 'Central World', lat: 13.7466, lng: 100.5393 }).trip;
+    trip = T.addStop(trip, trip.days[0].id, hotel).trip;
+    const d2 = T.addDay(trip);
+    trip = T.addStop(d2.trip, d2.dayId, { name: 'Khao Yai', lat: 14.44, lng: 101.37 }).trip;
+    trip = T.addStop(trip, d2.dayId, hotel).trip; // back to the hotel
+
+    const on = T.placesOnTrip(trip);
+    on.map((x) => `${x.stop.name}@${x.label}`).join(', ') === 'Central World@Day 1 · 1, บ้านทอตะวัน@Day 1 · 2, Khao Yai@Day 2 · 1'
+      ? ok('the places on this trip are listed once each, labelled where they first appear — the hotel once, not twice')
+      : fail(`on trip: ${on.map((x) => `${x.stop.name}@${x.label}`).join(', ')}`);
+
+    T.placeKey({ name: ' บ้านทอตะวัน ', lat: 14.23638, lng: 101.26970 }) === T.placeKey(hotel) &&
+    T.placeKey({ name: 'บ้านทอตะวัน', lat: 14.25, lng: 101.27 }) !== T.placeKey(hotel)
+      ? ok('the same name within about ten metres is one place; the same name across town is another')
+      : fail('placeKey does not tell places apart properly');
+
+    const sources = [
+      { name: 'Old cafe', lat: 1, lng: 1, at: 100 },
+      { name: 'Old cafe', lat: 1, lng: 1, at: 900 },          // used again later
+      { name: 'Khao Yai', lat: 14.44, lng: 101.37, at: 800 },  // already on this trip
+      { name: 'Forgotten', lat: 2, lng: 2, at: 950 },
+      { name: '', lat: 3, lng: 3, at: 999 },                   // nameless pin
+      { name: 'Gas station', lat: 4, lng: 4, at: 500 },
+    ];
+    const recent = T.recentPlaces(
+      sources,
+      new Set(on.map((x) => T.placeKey(x.stop))),
+      new Set([T.placeKey({ name: 'Forgotten', lat: 2, lng: 2 })]),
+    );
+    recent.map((p) => `${p.name}:${p.at}`).join(', ') === 'Old cafe:900, Gas station:500'
+      ? ok('recent places come newest first, each once, without what is on the trip, what was forgotten, or nameless pins')
+      : fail(`recent: ${recent.map((p) => `${p.name}:${p.at}`).join(', ')}`);
+
+    let list = [];
+    for (let i = 0; i < 60; i++) list = T.rememberPlace(list, { name: `P${i % 45}`, lat: i % 45, lng: 0, at: i });
+    list.length === 40 && list[0].name === 'P14' && new Set(list.map(T.placeKey)).size === 40
+      ? ok('remembering puts the place first, never twice, and keeps the list to forty')
+      : fail(`remember: ${list.length} ${list[0] && list[0].name}`);
+
+    const names = [{ name: 'บ้านทอตะวัน Tortawan home' }, { name: 'Central World' }, { name: 'ทอ ตะวัน รีสอร์ท' }];
+    T.matchPlaces(names, 'ทอตะวัน').length === 2 &&
+    T.matchPlaces(names, 'tortawan').length === 1 &&
+    T.matchPlaces(names, '  ').length === 0
+      ? ok('typing part of a name finds it, with or without the spaces Thai names sometimes have')
+      : fail(`match: ${JSON.stringify(T.matchPlaces(names, 'ทอตะวัน'))}`);
+  }
+
   /* ── handing the day to a navigation app ───────────────────────────── */
   section('road trip — navigate');
   {
@@ -444,6 +495,21 @@ module.exports = function tripSuite({ ok, fail, section, rnd, ri }) {
     !isWorthKeeping(p) && isWorthKeeping(planned)
       ? ok('a planned trip with no spending yet is filed to history, not thrown away')
       : fail('a trip-only event would be discarded');
+  }
+
+  /* ── saved data that cannot be read is never written over ─────────── */
+  section('saved data — never lost to a bad read');
+  {
+    const mem = {};
+    const prev = global.localStorage;
+    global.localStorage = { getItem: (k) => mem[k] ?? null, setItem: (k, v) => { mem[k] = String(v); }, removeItem: (k) => { delete mem[k]; } };
+    const { loadStore } = require('../.verify/store.js');
+    mem['brospayday.store.v2'] = '{"version":2,"profiles":[{"id":"p"'; // cut off mid-write
+    const r = loadStore();
+    r.firstRun && mem['brospayday.store.v2.unreadable'] === '{"version":2,"profiles":[{"id":"p"'
+      ? ok('saved data that cannot be read is set aside before the app starts clean, not written over')
+      : fail('unreadable saved data was not kept');
+    global.localStorage = prev;
   }
 
   /* ── device events moving into an account ─────────────────────────── */

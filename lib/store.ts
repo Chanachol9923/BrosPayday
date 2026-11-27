@@ -176,9 +176,13 @@ function migrateLegacy(): Store | null {
   }
 }
 
+/** Where saved data that could not be read is set aside, rather than written over. */
+const UNREADABLE_KEY = 'brospayday.store.v2.unreadable';
+
 export function loadStore(): { store: Store; firstRun: boolean } {
+  let raw: string | null = null;
   try {
-    const raw = localStorage.getItem(KEY);
+    raw = localStorage.getItem(KEY);
     if (raw) {
       const parsed = coerce(JSON.parse(raw));
       if (parsed) return { store: parsed, firstRun: false };
@@ -186,7 +190,17 @@ export function loadStore(): { store: Store; firstRun: boolean } {
     const migrated = migrateLegacy();
     if (migrated) return { store: migrated, firstRun: false };
   } catch {
-    /* unreadable storage — fall through to a clean start */
+    /* unreadable — handled below */
+  }
+  // Something was saved but cannot be read. Starting clean is the only way to
+  // keep the app usable, but the next save would write the clean slate over it
+  // for good — so put a copy aside first, where it can still be recovered.
+  if (raw) {
+    try {
+      localStorage.setItem(UNREADABLE_KEY, raw);
+    } catch {
+      /* no room even for that; nothing more can be done from here */
+    }
   }
   return { store: emptyStore(), firstRun: true };
 }

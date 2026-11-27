@@ -431,3 +431,81 @@ export function dayOrigins(trip: Trip): (TripStop | null)[] {
 export function dayRoutePoints(day: TripDay, origin: TripStop | null): TripStop[] {
   return origin ? [origin, ...day.stops] : day.stops;
 }
+
+/* ── places you have used before ──────────────────────────────────── */
+
+/** A place remembered from an earlier add — on this trip, another trip, or this device. */
+export type KnownPlace = {
+  name: string;
+  lat: number;
+  lng: number;
+  /** When it was last used, ms. */
+  at: number;
+  /** Which event it came from, when it came from one. */
+  from?: string;
+};
+
+/**
+ * Two places are the same if they have the same name within about ten metres.
+ * Name and position both: two branches of the same chain are different places,
+ * and a renamed pin at the same spot is a different entry somebody chose.
+ */
+export function placeKey(p: { name: string; lat: number; lng: number }): string {
+  return `${p.name.trim().toLowerCase()}|${p.lat.toFixed(4)}|${p.lng.toFixed(4)}`;
+}
+
+/**
+ * The places already on this trip, each once, labelled with where it first
+ * appears — "Day 1 · 3" — so the hotel can go back on tomorrow with one tap.
+ */
+export function placesOnTrip(trip: Trip): { stop: TripStop; label: string }[] {
+  const seen = new Set<string>();
+  const out: { stop: TripStop; label: string }[] = [];
+  trip.days.forEach((day, d) =>
+    day.stops.forEach((stop, i) => {
+      const key = placeKey(stop);
+      if (seen.has(key)) return;
+      seen.add(key);
+      out.push({ stop, label: `Day ${d + 1} · ${i + 1}` });
+    }),
+  );
+  return out;
+}
+
+/**
+ * Recently used places, newest first, each once: whatever the sources say,
+ * minus what is already on this trip (that has its own list) and minus what
+ * somebody has asked to forget.
+ */
+export function recentPlaces(
+  sources: readonly KnownPlace[],
+  exclude: ReadonlySet<string>,
+  hidden: ReadonlySet<string>,
+  limit = 12,
+): KnownPlace[] {
+  const newest = new Map<string, KnownPlace>();
+  for (const p of sources) {
+    if (!Number.isFinite(p.lat) || !Number.isFinite(p.lng) || !p.name.trim()) continue;
+    const key = placeKey(p);
+    if (exclude.has(key) || hidden.has(key)) continue;
+    const had = newest.get(key);
+    if (!had || p.at > had.at) newest.set(key, p);
+  }
+  return [...newest.values()].sort((a, b) => b.at - a.at).slice(0, limit);
+}
+
+/** Put a place at the front of the remembered list, keeping it short. */
+export function rememberPlace(list: readonly KnownPlace[], place: KnownPlace, max = 40): KnownPlace[] {
+  const key = placeKey(place);
+  return [place, ...list.filter((p) => placeKey(p) !== key)].slice(0, max);
+}
+
+/**
+ * Remembered places whose name matches what is being typed. Spaces are
+ * ignored on both sides, since Thai names are written with or without them.
+ */
+export function matchPlaces<T extends { name: string }>(list: readonly T[], q: string, limit = 5): T[] {
+  const needle = q.trim().toLowerCase().replace(/\s+/g, '');
+  if (needle.length < 1) return [];
+  return list.filter((p) => p.name.toLowerCase().replace(/\s+/g, '').includes(needle)).slice(0, limit);
+}

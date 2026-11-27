@@ -18,6 +18,8 @@ export type MapDay = {
   stops: TripStop[];
   /** Where the day sets off from, when that is the end of an earlier day. */
   origin?: TripStop | null;
+  /** Written on the map halfway along each leg — leg i runs from stop i to stop i + 1. */
+  legLabels?: string[];
   /** The road to draw, [lat, lng] pairs; null draws straight dashed lines instead. */
   path: [number, number][] | null;
 };
@@ -55,10 +57,16 @@ const pendingIcon = L.divIcon({
   iconAnchor: [15, 40],
 });
 
+/** Whether the map has room to draw in — not when folded away to nothing. */
+function hasSize(m: L.Map): boolean {
+  const size = m.getSize();
+  return size.x > 0 && size.y > 0;
+}
+
 export default function TripMap({
   days,
   selectedStopId,
-  compare,
+  ghosts = [],
   pending,
   fitKey,
   style,
@@ -68,7 +76,11 @@ export default function TripMap({
 }: {
   days: MapDay[];
   selectedStopId: string | null;
-  compare: { a: { lat: number; lng: number }; b: { lat: number; lng: number } } | null;
+  /**
+   * Places shown faintly and nothing more — the ones not chosen while measuring.
+   * Still tappable, so a place can be picked straight off the map.
+   */
+  ghosts?: TripStop[];
   pending: { lat: number; lng: number } | null;
   /** Whenever this changes the map frames everything it is showing. */
   fitKey: string;
@@ -82,6 +94,14 @@ export default function TripMap({
   const tiles = useRef<L.TileLayer | null>(null);
   const layer = useRef<L.LayerGroup | null>(null);
   const extra = useRef<L.LayerGroup | null>(null);
+
+  /**
+   * A frame asked for while the map had no size — folded away on a phone while
+   * typing. Leaflet cannot fit anything into a zero-sized box (it works out a
+   * NaN position and throws), so the request waits until the map is back.
+   */
+  const fitWaiting = useRef(false);
+  const fitNow = useRef<() => void>(() => undefined);
 
   // Handlers change every render; the map keeps one listener that reads the latest.
   const handlers = useRef({ onTap, onStopClick, editable });
@@ -113,7 +133,13 @@ export default function TripMap({
 
     // The container's size can settle after first paint (a sheet, a font, a tab
     // switch); Leaflet has to be told, or tiles stop at the old edge.
-    const ro = new ResizeObserver(() => m.invalidateSize());
+    const ro = new ResizeObserver(() => {
+      m.invalidateSize();
+      if (fitWaiting.current && hasSize(m)) {
+        fitWaiting.current = false;
+        fitNow.current();
+      }
+    });
     ro.observe(host.current);
 
     return () => {
@@ -166,6 +192,25 @@ export default function TripMap({
       }
     }
 
+    // The distance of each leg, written along it.
+    for (const day of days) {
+      (day.legLabels ?? []).forEach((text, i) => {
+        const a = day.stops[i];
+        const b = day.stops[i + 1];
+        if (!a || !b || !text) return;
+        L.marker([(a.lat + b.lat) / 2, (a.lng + b.lng) / 2], {
+          icon: L.divIcon({
+            className: 'tm-pin-wrap',
+            html: `<span class="tm-leg" style="--c:${day.color}">${text}</span>`,
+            iconSize: [0, 0],
+            iconAnchor: [0, 0],
+          }),
+          interactive: false,
+          zIndexOffset: 500,
+        }).addTo(g);
+      });
+    }
+
     // Pins last, so they sit above every line.
     for (const day of days) {
       day.stops.forEach((stop, i) => {
@@ -183,33 +228,37 @@ export default function TripMap({
     }
   }, [days, selectedStopId]);
 
-  /* ── the comparison line and a tapped point ── */
+  /* ── faint unchosen places, and a tapped point ── */
   useEffect(() => {
     const g = extra.current;
     if (!g) return;
     g.clearLayers();
 
-    if (compare) {
-      L.polyline(
-        [
-          [compare.a.lat, compare.a.lng],
-          [compare.b.lat, compare.b.lng],
-        ],
-        { color: '#ffffff', weight: 2.5, opacity: 0.9, dashArray: '2 7', interactive: false },
-      ).addTo(g);
+    for (const ghost of ghosts) {
+      const marker = L.marker([ghost.lat, ghost.lng], {
+        icon: L.divIcon({ className: 'tm-pin-wrap', html: '<span class="tm-ghost"></span>', iconSize: [22, 22], iconAnchor: [11, 11] }),
+        title: ghost.name,
+        zIndexOffset: -500,
+      });
+      marker.on('click', () => handlers.current.onStopClick(ghost.id));
+      marker.addTo(g);
     }
     if (pending) {
       L.marker([pending.lat, pending.lng], { icon: pendingIcon, interactive: false, zIndexOffset: 2000 }).addTo(g);
     }
-  }, [compare, pending]);
+  }, [ghosts, pending]);
 
   /* ── frame what matters when asked ── */
-  useEffect(() => {
+  fitNow.current = () => {
     const m = map.current;
     if (!m) return;
-    const points = days.flatMap((d) =>
+    let points = days.flatMap((d) =>
       [...(d.origin ? [d.origin] : []), ...d.stops].map((s) => L.latLng(s.lat, s.lng)),
     );
+    // measuring with fewer than two chosen: show everything there is to choose from
+    if (points.length < 2 && ghosts.length > 0) {
+      points = [...points, ...ghosts.map((s) => L.latLng(s.lat, s.lng))];
+    }
     // An empty day keeps the view it had: jumping out to the whole country
     // just because a new day has nothing on it yet loses your place.
     if (points.length === 0) return;
@@ -218,6 +267,16 @@ export default function TripMap({
       return;
     }
     m.flyToBounds(L.latLngBounds(points), { padding: [46, 46], maxZoom: 15, duration: 0.6 });
+  };
+
+  useEffect(() => {
+    const m = map.current;
+    if (!m) return;
+    if (!hasSize(m)) {
+      fitWaiting.current = true;
+      return;
+    }
+    fitNow.current();
     // fitKey is the whole point: it says when to re-frame, the days do not
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fitKey]);
@@ -225,13 +284,13 @@ export default function TripMap({
   /* ── go to a point on request: a chosen stop, a pending pin ── */
   useEffect(() => {
     const m = map.current;
-    if (!m || !pending) return;
+    if (!m || !pending || !hasSize(m)) return;
     m.flyTo([pending.lat, pending.lng], Math.max(m.getZoom(), 14), { duration: 0.5 });
   }, [pending]);
 
   useEffect(() => {
     const m = map.current;
-    if (!m || !selectedStopId) return;
+    if (!m || !selectedStopId || !hasSize(m)) return;
     const stop = days.flatMap((d) => d.stops).find((s) => s.id === selectedStopId);
     if (stop && !m.getBounds().pad(-0.15).contains([stop.lat, stop.lng])) {
       m.panTo([stop.lat, stop.lng], { animate: true });

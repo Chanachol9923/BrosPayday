@@ -22,9 +22,15 @@ import {
   formatDuration,
   fuelEstimate,
   haversineMeters,
+  matchPlaces,
   moveStop,
   nameIfUnnamed,
   parseMapInput,
+  placeKey,
+  placesOnTrip,
+  recentPlaces,
+  rememberPlace,
+  type KnownPlace,
   pathMeters,
   removeDay,
   removeStop,
@@ -55,6 +61,10 @@ import {
   Route as RouteIcon,
   Ruler,
   Search,
+  Expand,
+  Chevron,
+  Pencil,
+  Clock,
   Swap,
   Trash,
   X,
@@ -66,6 +76,60 @@ const TripMap = dynamic(() => import('./TripMap'), {
 });
 
 const STYLE_KEY = 'brospayday.mapStyle';
+/** Places added on this device, newest first. */
+const PLACES_KEY = 'brospayday.places.v1';
+/** Places somebody asked the recent list to forget, by placeKey. */
+const FORGOTTEN_KEY = 'brospayday.places.forgotten.v1';
+
+/** "today", "yesterday", "3 days ago", then a date. */
+function ago(at: number): string {
+  const days = Math.floor((Date.now() - at) / 86_400_000);
+  if (!Number.isFinite(days) || days < 0) return '';
+  if (days === 0) return 'today';
+  if (days === 1) return 'yesterday';
+  if (days < 30) return `${days} days ago`;
+  return new Date(at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+}
+
+/** One remembered place in the list under the search box. */
+function PlaceRow({
+  name,
+  detail,
+  kind,
+  addLabel,
+  onAdd,
+  onForget,
+}: {
+  name: string;
+  detail: string;
+  kind: 'trip' | 'recent';
+  addLabel: string;
+  onAdd: () => void;
+  onForget?: () => void;
+}) {
+  return (
+    <div className="trip-result" role="option" aria-selected={false}>
+      <button type="button" className="trip-result-hit" onClick={onAdd}>
+        <span className={`trip-result-pin${kind === 'trip' ? ' on-trip' : ''}`}>
+          {kind === 'trip' ? <Pin size={15} /> : <Clock size={15} />}
+        </span>
+        <span className="trip-result-main">
+          <span className="trip-result-name">{name}</span>
+          {detail && <span className="trip-result-detail">{detail}</span>}
+        </span>
+        <span className="trip-result-add">
+          <Plus size={14} />
+          {addLabel}
+        </span>
+      </button>
+      {onForget && (
+        <button type="button" className="icon-btn sm bare trip-result-forget" onClick={onForget} aria-label={`Forget ${name}`}>
+          <X size={14} />
+        </button>
+      )}
+    </div>
+  );
+}
 
 /** One colour per day, from the same wheel people are drawn from. */
 const dayColor = (index: number) => `hsl(${hueForIndex(index)} 88% 64%)`;
@@ -93,6 +157,7 @@ export function TripView({
   onChange,
   onFuelExpense,
   onToast,
+  knownPlaces = [],
 }: {
   trip: Trip;
   peopleCount: number;
@@ -103,6 +168,8 @@ export function TripView({
   onChange: (fn: (t: Trip) => Trip) => void;
   onFuelExpense: (draft: { name: string; amount: number }) => void;
   onToast: (message: string) => void;
+  /** Places from this person's other events, newest first — synced with the account. */
+  knownPlaces?: KnownPlace[];
 }) {
   const cur = currencyOf(currencyCode);
 
@@ -132,6 +199,21 @@ export function TripView({
 
   /* ── map framing and style ───────────────────────────────────────── */
   const [fitNonce, setFitNonce] = useState(0);
+  /** On a phone the map is pinned small above the list; this makes it big for a proper look. */
+  const [mapBig, setMapBig] = useState(false);
+
+  // The pinned map sits right under the app's top bar, whatever height that
+  // ends up being on this phone.
+  useEffect(() => {
+    const bar = document.querySelector('.topbar');
+    if (!bar) return;
+    const publish = () =>
+      document.documentElement.style.setProperty('--topbar-h', `${bar.getBoundingClientRect().height}px`);
+    publish();
+    const ro = new ResizeObserver(publish);
+    ro.observe(bar);
+    return () => ro.disconnect();
+  }, []);
   const refit = useCallback(() => setFitNonce((n) => n + 1), []);
   const [mapStyle, setMapStyle] = useState<MapStyle>('dark');
 
@@ -250,14 +332,69 @@ export function TripView({
     [onChange],
   );
 
+  /* ── places used before ─────────────────────────────────────────── */
+  const [remembered, setRemembered] = useState<KnownPlace[]>([]);
+  const [forgotten, setForgotten] = useState<string[]>([]);
+  const [searchFocused, setSearchFocused] = useState(false);
+  const blurTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    try {
+      setRemembered(JSON.parse(localStorage.getItem(PLACES_KEY) ?? '[]'));
+      setForgotten(JSON.parse(localStorage.getItem(FORGOTTEN_KEY) ?? '[]'));
+    } catch {
+      /* nothing remembered yet, or storage is off: the list just starts empty */
+    }
+  }, []);
+
+  const keep = (key: string, value: unknown) => {
+    try {
+      localStorage.setItem(key, JSON.stringify(value));
+    } catch {
+      /* as above */
+    }
+  };
+
+  const onTrip = useMemo(() => placesOnTrip(trip), [trip]);
+  const recents = useMemo(
+    () =>
+      recentPlaces(
+        [...remembered, ...knownPlaces],
+        new Set(onTrip.map((x) => placeKey(x.stop))),
+        new Set(forgotten),
+      ),
+    [remembered, knownPlaces, onTrip, forgotten],
+  );
+
+  const forget = (keys: string[]) => {
+    const next = [...new Set([...forgotten, ...keys])];
+    setForgotten(next);
+    keep(FORGOTTEN_KEY, next);
+  };
+
   const addPlace = (place: { name: string; lat: number; lng: number }, frame: boolean) => {
     if (readOnly) return;
+    const remember = rememberPlace(remembered, { name: place.name, lat: place.lat, lng: place.lng, at: Date.now() });
+    if (place.name.trim()) {
+      setRemembered(remember);
+      keep(PLACES_KEY, remember);
+      // using a place again brings it back if it was forgotten
+      const key = placeKey(place);
+      if (forgotten.includes(key)) {
+        const back = forgotten.filter((k) => k !== key);
+        setForgotten(back);
+        keep(FORGOTTEN_KEY, back);
+      }
+    }
     const id = uid();
     onChange((t) => addStop(t, targetDayId, place, id).trip);
     if (pending?.loading && pending.lat === place.lat && pending.lng === place.lng) {
       namedLater.current = { lat: place.lat, lng: place.lng, stopId: id };
     }
     setPending(null);
+    // put the keyboard away: the map comes back and shows where the place went
+    const active = document.activeElement as HTMLElement | null;
+    if (active?.classList.contains('trip-search-input')) active.blur();
     onToast(`Added to ${targetDayLabel}`);
     if (frame) refit();
   };
@@ -319,6 +456,29 @@ export function TripView({
     };
   }, [query, bias]);
 
+  // What you have used before and that matches what is being typed. Listed
+  // first: a homestay OpenStreetMap has never heard of is found at once here.
+  const savedMatches = useMemo(() => {
+    const q = parseMapInput(query);
+    if (!q || q.kind !== 'query') return [];
+    const pool: { place: KnownPlace; detail: string; kind: 'trip' | 'recent' }[] = [
+      ...onTrip.map(({ stop, label }) => ({
+        place: { name: stop.name, lat: stop.lat, lng: stop.lng, at: Date.now() },
+        detail: `On this trip · ${label}`,
+        kind: 'trip' as const,
+      })),
+      ...recents.map((p) => ({
+        place: p,
+        detail: [p.from, ago(p.at)].filter(Boolean).join(' · '),
+        kind: 'recent' as const,
+      })),
+    ];
+    return matchPlaces(
+      pool.map((x) => ({ ...x, name: x.place.name })),
+      q.q,
+    );
+  }, [query, onTrip, recents]);
+
   /** Coordinates and links are acted on at once; words wait for the search above. */
   const takeInput = async (text: string) => {
     const input = parseMapInput(text);
@@ -369,37 +529,52 @@ export function TripView({
     }
   };
 
-  /* ── distance between any two places ─────────────────────────────── */
+  /* ── measuring: any places, in the order they are tapped ─────────── */
   const everyStop = useMemo(() => allStops(trip), [trip]);
   const [compareOn, setCompareOn] = useState(false);
-  const [aId, setAId] = useState<string | null>(null);
-  const [bId, setBId] = useState<string | null>(null);
+  /** The places chosen, in the order they were tapped — that is the order driven. */
+  const [measureIds, setMeasureIds] = useState<string[]>([]);
 
-  const a = everyStop.find((s) => s.stop.id === aId) ?? everyStop[0];
-  const b = everyStop.find((s) => s.stop.id === bId) ?? everyStop[everyStop.length - 1];
-  const comparable = compareOn && a && b && a.stop.id !== b.stop.id;
+  const measured = useMemo(
+    () =>
+      measureIds
+        .map((id) => everyStop.find((s) => s.stop.id === id)?.stop)
+        .filter((s): s is TripStop => !!s),
+    [measureIds, everyStop],
+  );
+  const measuring = compareOn && measured.length >= 2;
 
-  const [pairRoute, setPairRoute] = useState<Route | null | 'loading'>(null);
+  const toggleMeasure = (id: string, frame: boolean) => {
+    setMeasureIds((ids) => (ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id]));
+    if (frame) refit();
+  };
+
+  const [measureRoute, setMeasureRoute] = useState<Route | null | 'loading'>(null);
+  const measureKey = measuring ? coordsKey(measured) : '';
   useEffect(() => {
-    if (!comparable) return;
-    const pair = [a.stop, b.stop];
-    const known = cachedRoute(pair);
+    if (!measureKey) return;
+    const known = cachedRoute(measured);
     if (known) {
-      setPairRoute(known);
+      setMeasureRoute(known);
       return;
     }
-    setPairRoute('loading');
+    setMeasureRoute('loading');
     let alive = true;
-    void drivingRoute(pair).then((r) => alive && setPairRoute(r));
+    void drivingRoute(measured).then((r) => alive && setMeasureRoute(r));
     return () => {
       alive = false;
     };
     // the coordinates are what matter, not object identity
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [comparable, a?.stop.lat, a?.stop.lng, b?.stop.lat, b?.stop.lng]);
+  }, [measureKey]);
 
-  const labelOf = (s: { stop: TripStop; dayIndex: number; index: number }) =>
-    `${multiDay ? `D${s.dayIndex + 1}·` : ''}${s.index + 1}  ${s.stop.name}`;
+  const measureStraight = measuring ? pathMeters(measured) : 0;
+  const measureLegs = measuring
+    ? measured.slice(1).map((to, i) => {
+        const road = measureRoute && measureRoute !== 'loading' ? measureRoute.legs[i] : null;
+        return { from: measured[i], to, straight: haversineMeters(measured[i], to), road };
+      })
+    : [];
 
   /* ── fuel ────────────────────────────────────────────────────────── */
   const scopeMeters = visibleDays.reduce((sum, { day, index }) => sum + dayRoute(day, index).meters, 0);
@@ -436,14 +611,27 @@ export function TripView({
   /* ── what the map draws ──────────────────────────────────────────── */
   const mapDays: MapDay[] = useMemo(
     () =>
-      visibleDays.map(({ day, index }) => ({
+      compareOn && measured.length > 0
+        ? [
+            {
+              id: 'measure',
+              color: 'hsl(42 100% 64%)',
+              stops: measured,
+              path: measureRoute && measureRoute !== 'loading' ? measureRoute.path : null,
+              legLabels: measured.slice(1).map((to, i) => {
+                const road = measureRoute && measureRoute !== 'loading' ? measureRoute.legs[i] : null;
+                return road ? formatDistance(road.meters) : `≈ ${formatDistance(haversineMeters(measured[i], to))}`;
+              }),
+            },
+          ]
+        : visibleDays.map(({ day, index }) => ({
         id: day.id,
         color: dayColor(index),
         stops: day.stops,
         origin: origins[index],
         path: routes[dayKeys[index]]?.path ?? null,
       })),
-    [visibleDays, routes, dayKeys, origins],
+    [compareOn, measured, measureRoute, visibleDays, routes, dayKeys, origins],
   );
 
   const firstStop = everyStop[0]?.stop ?? null;
@@ -500,28 +688,39 @@ export function TripView({
 
   /* ── render ──────────────────────────────────────────────────────── */
   return (
-    <div className="trip">
+    <div className={`trip${mapBig ? ' map-big' : ''}${searchFocused ? ' is-typing' : ''}`}>
       {/* ── the map ── */}
       <div className="trip-map-col">
         <div className="tm-frame">
           <TripMap
             days={mapDays}
             selectedStopId={selectedStopId}
-            compare={comparable ? { a: a.stop, b: b.stop } : null}
             pending={pending}
-            fitKey={`${activeScope}:${fitNonce}`}
+            fitKey={`${activeScope}:${fitNonce}:${compareOn && measureIds.length > 0 ? 'measure' : ''}`}
             style={mapStyle}
             editable={!readOnly}
             onTap={(lat, lng) => {
               setMapCentre({ lat, lng });
               void considerPoint(lat, lng, undefined, 'map');
             }}
-            onStopClick={selectStop}
+            onStopClick={(id) => (compareOn ? toggleMeasure(id, false) : selectStop(id))}
           />
 
           <div className="tm-tools">
             <button type="button" className="tm-tool" onClick={refit} aria-label="Show the whole route">
               <Frame size={17} />
+            </button>
+            <button
+              type="button"
+              className="tm-tool tm-tool-phone"
+              onClick={() => {
+                setMapBig((v) => !v);
+                refit();
+              }}
+              aria-pressed={mapBig}
+              aria-label={mapBig ? 'Make the map smaller' : 'Make the map bigger'}
+            >
+              <Expand size={17} />
             </button>
             <button
               type="button"
@@ -533,7 +732,28 @@ export function TripView({
             </button>
           </div>
 
-          {scopeDrives && !pending && !selected && (
+          {compareOn && !pending && (
+            <div className="tm-summary">
+              <Ruler size={15} />
+              {measuring ? (
+                <>
+                  <span className="num">
+                    {measureRoute && measureRoute !== 'loading'
+                      ? formatDistance(measureRoute.meters)
+                      : `≈ ${formatDistance(measureStraight)}`}
+                  </span>
+                  <span className="dot">·</span>
+                  <span>
+                    {measured.length} places
+                  </span>
+                </>
+              ) : (
+                <span>Tap places to measure</span>
+              )}
+            </div>
+          )}
+
+          {!compareOn && scopeDrives && !pending && !selected && (
             <div className="tm-summary">
               <RouteIcon size={15} />
               <span className="num">
@@ -673,6 +893,10 @@ export function TripView({
                   if (pending && pending.from === 'input' && results.length === 0) {
                     addPlace({ name: pending.name ?? '', lat: pending.lat, lng: pending.lng }, false);
                     setQuery('');
+                  } else if (savedMatches[0]) {
+                    addPlace(savedMatches[0].place, true);
+                    setQuery('');
+                    setResults([]);
                   } else if (results[0]) {
                     addPlace(results[0], true);
                     setQuery('');
@@ -682,6 +906,16 @@ export function TripView({
                   }
                 }
                 if (e.key === 'Escape') setQuery('');
+              }}
+              onFocus={() => {
+                if (blurTimer.current) clearTimeout(blurTimer.current);
+                setSearchFocused(true);
+              }}
+              onBlur={() => {
+                // Unfold the map only after the tap that took focus has landed:
+                // done at once, the page jumps under the finger and the tap
+                // hits whatever moved into its place.
+                blurTimer.current = setTimeout(() => setSearchFocused(false), 300);
               }}
               placeholder="Search a place, or paste a Google Maps link"
               aria-label="Search for a place"
@@ -700,8 +934,79 @@ export function TripView({
               </button>
             )}
 
-            {(results.length > 0 || searching || searchNote) && query.trim() && (
-              <div className="trip-results" role="listbox">
+            {/* Nothing typed yet: what you have used before, the hotel first among it. */}
+            {searchFocused && !query.trim() && (onTrip.length > 0 || recents.length > 0) && (
+              <div
+                className="trip-results"
+                role="listbox"
+                // keep the box focused while choosing, or the list closes first
+                onPointerDown={(e) => e.preventDefault()}
+              >
+                {onTrip.length > 0 && (
+                  <>
+                    <div className="trip-results-head">On this trip</div>
+                    {onTrip.map(({ stop, label }) => (
+                      <PlaceRow
+                        key={`t${stop.id}`}
+                        name={stop.name}
+                        detail={label}
+                        kind="trip"
+                        addLabel={targetDayLabel.split(' · ')[0]}
+                        onAdd={() => addPlace(stop, true)}
+                      />
+                    ))}
+                  </>
+                )}
+                {recents.length > 0 && (
+                  <>
+                    <div className="trip-results-head">
+                      Recent
+                      <button
+                        type="button"
+                        className="trip-results-clear"
+                        onClick={() => forget(recents.map(placeKey))}
+                      >
+                        Clear
+                      </button>
+                    </div>
+                    {recents.map((place) => (
+                      <PlaceRow
+                        key={`r${placeKey(place)}`}
+                        name={place.name}
+                        detail={[place.from, ago(place.at)].filter(Boolean).join(' · ')}
+                        kind="recent"
+                        addLabel={targetDayLabel.split(' · ')[0]}
+                        onAdd={() => addPlace(place, true)}
+                        onForget={() => forget([placeKey(place)])}
+                      />
+                    ))}
+                  </>
+                )}
+              </div>
+            )}
+
+            {(results.length > 0 || searching || searchNote || savedMatches.length > 0) && query.trim() && (
+              <div className="trip-results" role="listbox" onPointerDown={(e) => e.preventDefault()}>
+                {savedMatches.length > 0 && (
+                  <>
+                    <div className="trip-results-head">Your places</div>
+                    {savedMatches.map(({ place, detail, kind }) => (
+                      <PlaceRow
+                        key={`m${placeKey(place)}`}
+                        name={place.name}
+                        detail={detail}
+                        kind={kind}
+                        addLabel={targetDayLabel.split(' · ')[0]}
+                        onAdd={() => {
+                          addPlace(place, true);
+                          setQuery('');
+                          setResults([]);
+                        }}
+                      />
+                    ))}
+                    {results.length > 0 && <div className="trip-results-head">On the map</div>}
+                  </>
+                )}
                 {searching && results.length === 0 && <div className="trip-result-note">Searching…</div>}
                 {searchNote && <div className="trip-result-note">{searchNote}</div>}
                 {!searching && (
@@ -809,89 +1114,124 @@ export function TripView({
           </button>
         )}
 
-        {/* ── compare ── */}
+        {/* ── measure ── */}
         {everyStop.length >= 2 && (
-          <section className="card trip-card">
+          <section className={`card trip-card${compareOn ? ' is-measuring' : ''}`}>
             <button
               type="button"
               className="trip-card-head"
               aria-expanded={compareOn}
-              onClick={() => setCompareOn((v) => !v)}
+              onClick={() => {
+                setCompareOn((v) => !v);
+                setSelectedStopId(null);
+                setPending(null);
+              }}
             >
               <Ruler size={17} />
-              <span className="card-title">Distance between two places</span>
+              <span className="card-title">Distance between places</span>
               <span className={`switchy${compareOn ? ' on' : ''}`} aria-hidden />
             </button>
 
-            {compareOn && a && b && (
+            {compareOn && (
               <div className="card-body">
-                <div className="compare-pick">
-                  <label className="compare-slot">
-                    <span className="compare-tag">A</span>
-                    <select
-                      value={a.stop.id}
-                      onChange={(e) => setAId(e.target.value)}
-                      aria-label="First place"
-                    >
-                      {everyStop.map((s) => (
-                        <option key={s.stop.id} value={s.stop.id}>
-                          {labelOf(s)}
-                        </option>
+                <p className="hint" style={{ margin: '0 0 10px' }}>
+                  Tap places in the order you would drive them — here, or their pins on the map. The map
+                  then shows only that route, with the distance of every leg. Nothing chosen shows
+                  everything.
+                </p>
+
+                {trip.days.map((day, d) =>
+                  day.stops.length === 0 ? null : (
+                    <div className="measure-day" key={day.id}>
+                      {multiDay && (
+                        <span className="measure-day-label" style={{ ['--c' as string]: dayColor(d) }}>
+                          <span className="day-dot" />
+                          Day {d + 1}
+                        </span>
+                      )}
+                      <div className="measure-chips">
+                        {day.stops.map((stop) => {
+                          const order = measureIds.indexOf(stop.id);
+                          return (
+                            <button
+                              type="button"
+                              key={stop.id}
+                              className="measure-chip"
+                              aria-pressed={order >= 0}
+                              onClick={() => toggleMeasure(stop.id, true)}
+                            >
+                              <span className="measure-order num">{order >= 0 ? order + 1 : ''}</span>
+                              <span className="measure-name">{stop.name}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ),
+                )}
+
+                {measuring && (
+                  <>
+                    <ol className="measure-legs">
+                      {measureLegs.map((leg, i) => (
+                        <li key={`${leg.from.id}-${leg.to.id}-${i}`}>
+                          <span className="measure-leg-names">
+                            <span className="measure-order sm num">{i + 1}</span>
+                            <span className="measure-leg-name">{leg.from.name}</span>
+                            <span className="measure-arrow">→</span>
+                            <span className="measure-order sm num">{i + 2}</span>
+                            <span className="measure-leg-name">{leg.to.name}</span>
+                          </span>
+                          <span className="measure-leg-nums num">
+                            <b>
+                              {leg.road
+                                ? formatDistance(leg.road.meters)
+                                : measureRoute === 'loading'
+                                  ? '…'
+                                  : '—'}
+                            </b>
+                            {leg.road && ` · ${formatDuration(leg.road.seconds)}`}
+                            <span className="measure-crow"> · {formatDistance(leg.straight)} straight</span>
+                          </span>
+                        </li>
                       ))}
-                    </select>
-                  </label>
+                    </ol>
+
+                    <dl className="compare-out">
+                      <div>
+                        <dt>By road</dt>
+                        <dd className="num">
+                          {measureRoute === 'loading'
+                            ? '…'
+                            : measureRoute
+                              ? formatDistance(measureRoute.meters)
+                              : '—'}
+                        </dd>
+                        <span className="compare-sub num">
+                          {measureRoute && measureRoute !== 'loading'
+                            ? formatDuration(measureRoute.seconds)
+                            : ' '}
+                        </span>
+                      </div>
+                      <div>
+                        <dt>Straight line</dt>
+                        <dd className="num">{formatDistance(measureStraight)}</dd>
+                        <span className="compare-sub">as the crow flies</span>
+                      </div>
+                    </dl>
+                  </>
+                )}
+
+                {measureIds.length > 0 && (
                   <button
                     type="button"
-                    className="icon-btn sm"
-                    onClick={() => {
-                      setAId(b.stop.id);
-                      setBId(a.stop.id);
-                    }}
-                    aria-label="Swap the two places"
+                    className="btn sm ghost"
+                    style={{ marginTop: 10 }}
+                    onClick={() => setMeasureIds([])}
                   >
-                    <Swap size={15} />
+                    <X size={14} />
+                    Clear the selection
                   </button>
-                  <label className="compare-slot">
-                    <span className="compare-tag">B</span>
-                    <select
-                      value={b.stop.id}
-                      onChange={(e) => setBId(e.target.value)}
-                      aria-label="Second place"
-                    >
-                      {everyStop.map((s) => (
-                        <option key={s.stop.id} value={s.stop.id}>
-                          {labelOf(s)}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                </div>
-
-                {a.stop.id === b.stop.id ? (
-                  <p className="hint" style={{ margin: '10px 0 0' }}>
-                    Pick two different places.
-                  </p>
-                ) : (
-                  <dl className="compare-out">
-                    <div>
-                      <dt>By road</dt>
-                      <dd className="num">
-                        {pairRoute === 'loading'
-                          ? '…'
-                          : pairRoute
-                            ? formatDistance(pairRoute.meters)
-                            : '—'}
-                      </dd>
-                      <span className="compare-sub num">
-                        {pairRoute && pairRoute !== 'loading' ? formatDuration(pairRoute.seconds) : ' '}
-                      </span>
-                    </div>
-                    <div>
-                      <dt>Straight line</dt>
-                      <dd className="num">{formatDistance(haversineMeters(a.stop, b.stop))}</dd>
-                      <span className="compare-sub">as the crow flies</span>
-                    </div>
-                  </dl>
                 )}
               </div>
             )}
@@ -1243,9 +1583,24 @@ function DaySection({
                   <button type="button" className="stop-num" onClick={() => onSelect(stop.id)} aria-label={`Show ${stop.name} on the map`}>
                     {i + 1}
                   </button>
-                  <button type="button" className="stop-body" onClick={() => onOpen(stop.id)}>
+                  {/* Tapping a place shows it on the map — which is always in view —
+                      and editing it is one deliberate step further. */}
+                  <button
+                    type="button"
+                    className="stop-body"
+                    onClick={() => onSelect(stop.id)}
+                    aria-label={`Show ${stop.name} on the map`}
+                  >
                     <span className="stop-name">{stop.name}</span>
                     {stop.note && <span className="stop-note">{stop.note}</span>}
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-btn sm bare stop-more"
+                    onClick={() => onOpen(stop.id)}
+                    aria-label={readOnly ? `About ${stop.name}` : `Edit ${stop.name}`}
+                  >
+                    {readOnly ? <Chevron size={15} /> : <Pencil size={14} />}
                   </button>
                 </div>
                 {l && (

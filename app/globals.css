@@ -2442,6 +2442,47 @@ input[readonly]::placeholder { color: var(--text-faint); }
   font-weight: 750;
 }
 .trip-result-note { padding: 10px 11px; font-size: 13px; color: var(--text-faint); }
+
+/* remembered places: a row is the add button, with a forget button beside it */
+.trip-result:has(.trip-result-hit) { padding: 0; gap: 0; }
+.trip-result-hit {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 9px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+}
+.trip-result-hit:hover, .trip-result-hit:focus-visible { background: var(--surface-3); outline: none; }
+.trip-result-forget { flex-shrink: 0; margin-right: 2px; color: var(--text-faint); }
+.trip-result-pin.on-trip { background: var(--accent-dim); color: var(--accent); }
+.trip-results-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 10px 4px;
+  font-size: 11px;
+  font-weight: 750;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
+.trip-results-clear {
+  border: 0;
+  background: none;
+  color: var(--text-dim);
+  font-size: 12px;
+  font-weight: 650;
+  text-transform: none;
+  letter-spacing: 0;
+  padding: 2px 4px;
+}
+.trip-results-clear:hover { color: var(--accent); }
 /* The way round OpenStreetMap not knowing a place. Pinned to the bottom of the
    list, where the eye goes after scanning results that are not it. */
 .trip-result-help {
@@ -2609,6 +2650,8 @@ input[readonly]::placeholder { color: var(--text-faint); }
   cursor: pointer;
 }
 .stop-name { font-size: 14.5px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stop-more { flex-shrink: 0; color: var(--text-faint); }
+.stop-more:hover { color: var(--text); }
 .stop-note { font-size: 12px; color: var(--text-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* the drive to the next stop, hanging under the number like a thread */
@@ -2724,6 +2767,98 @@ input[readonly]::placeholder { color: var(--text-faint); }
   text-overflow: ellipsis;
 }
 .compare-slot select:focus { outline: none; }
+/* measuring: pick places as chips, see each leg and the total */
+.trip-card.is-measuring { border-color: color-mix(in srgb, var(--accent) 40%, var(--border)); }
+.measure-day + .measure-day { margin-top: 9px; }
+.measure-day-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+  font-size: 11.5px;
+  font-weight: 750;
+  color: var(--text-dim);
+  letter-spacing: 0.03em;
+}
+.measure-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.measure-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 38px;
+  max-width: 100%;
+  padding: 4px 12px 4px 5px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+  color: var(--text-dim);
+  font-size: 13.5px;
+  font-weight: 620;
+}
+.measure-chip[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent-dim);
+  color: var(--text);
+}
+.measure-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.measure-order {
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  border: 1.5px dashed var(--border-strong);
+  font-size: 12.5px;
+  font-weight: 800;
+  color: #0b0c10;
+}
+.measure-chip[aria-pressed="true"] .measure-order,
+.measure-order.sm { border: 0; background: var(--accent); }
+.measure-order.sm { width: 20px; height: 20px; font-size: 11px; }
+.measure-legs { list-style: none; margin: 12px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.measure-legs li {
+  padding: 8px 10px;
+  border-radius: 11px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+.measure-leg-names { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 13px; font-weight: 640; }
+.measure-leg-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 0 1 auto; }
+.measure-arrow { color: var(--text-faint); flex-shrink: 0; }
+.measure-leg-nums { display: block; margin-top: 3px; padding-left: 26px; font-size: 12.5px; color: var(--text-dim); }
+.measure-leg-nums b { color: var(--text); }
+.measure-crow { color: var(--text-faint); }
+
+/* a leg's distance, written on the map halfway along it */
+.tm-leg {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  white-space: nowrap;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgb(11 12 16 / 0.88);
+  border: 1.5px solid var(--c);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 3px 10px rgb(0 0 0 / 0.5);
+  pointer-events: none;
+}
+
+/* the places not chosen, while measuring: there, tappable, out of the way */
+.tm-ghost {
+  display: block;
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+  border-radius: 50%;
+  background: rgb(255 255 255 / 0.28);
+  border: 2px solid rgb(255 255 255 / 0.7);
+  box-shadow: 0 2px 6px rgb(0 0 0 / 0.5);
+}
+
 .compare-out {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -2802,6 +2937,31 @@ input[readonly]::placeholder { color: var(--text-faint); }
 .fuel-total-sub { font-size: 12.5px; color: var(--text-dim); font-weight: 600; }
 .fuel-each { font-size: 13.5px; color: var(--text-dim); font-weight: 600; }
 .fuel-each b { color: var(--text); font-weight: 800; }
+
+/* ── phones: the map stays pinned above the list ── */
+/* Like any map app: the list scrolls underneath, so showing a place, measuring
+   or tapping a pin always happens on a map you can see. It folds away while
+   typing, so the keyboard and the search results get the room. */
+.tm-tool-phone { display: none; }
+@media (max-width: 899px) {
+  .trip-map-col {
+    position: sticky;
+    top: var(--topbar-h, 65px);
+    z-index: 30;
+    background: var(--bg);
+  }
+  .tm-frame {
+    height: 36dvh;
+    min-height: 210px;
+    transition: height 0.24s cubic-bezier(.2, .8, .2, 1);
+  }
+  .trip.map-big .tm-frame { height: 68dvh; }
+  .trip.is-typing .tm-frame { height: 0; min-height: 0; border-width: 0; }
+  .tm-tool-phone { display: grid; }
+  .tm-tool-phone[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+  /* the controls sit higher on a smaller map */
+  .tm-tools { top: 10px; right: 58px; flex-direction: row; }
+}
 
 /* ── wide screens: plan on the left, map on the right, both always there ── */
 @media (min-width: 900px) {

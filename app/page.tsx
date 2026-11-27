@@ -84,7 +84,7 @@ import { ExpenseList } from '@/components/ExpenseList';
 import { ExpenseSheet } from '@/components/ExpenseSheet';
 import { Results } from '@/components/Results';
 import { TripView } from '@/components/TripView';
-import { setFuel } from '@/lib/trip';
+import { setFuel, type KnownPlace } from '@/lib/trip';
 import { Proof } from '@/components/Proof';
 import { ProfileSheet } from '@/components/ProfileSheet';
 import { HistorySheet } from '@/components/HistorySheet';
@@ -497,6 +497,21 @@ export default function Page() {
     return () => clearTimeout(timer);
   }, [party, shareMode]);
   const cur = currencyOf(party.currencyCode);
+  // Every place on this person's other events — open or in history, any profile
+  // or workspace on this device — so a place used before is a tap away. Signed
+  // in, this comes from the account, so it follows them to another phone.
+  const knownPlaces: KnownPlace[] = useMemo(() => {
+    if (shareMode) return [];
+    const events = Object.keys(store.current).flatMap((k) => [store.current[k], ...(store.history[k] ?? [])]);
+    return events
+      .filter((ev): ev is Party => !!ev && ev.id !== party.id)
+      .flatMap((ev) =>
+        (ev.trip?.days ?? []).flatMap((d) =>
+          d.stops.map((st) => ({ name: st.name, lat: st.lat, lng: st.lng, at: ev.updatedAt, from: partyLabel(ev) })),
+        ),
+      );
+  }, [store, party.id, shareMode]);
+
   const tripStopCount = (party.trip?.days ?? []).reduce((n, d) => n + d.stops.length, 0);
 
   const hues = useMemo(() => {
@@ -1323,6 +1338,7 @@ export default function Page() {
           onChange={(fn) => updateParty((p) => ({ ...p, trip: fn(p.trip) }))}
           onFuelExpense={openFuelExpense}
           onToast={setToast}
+          knownPlaces={knownPlaces}
         />
       )}
 

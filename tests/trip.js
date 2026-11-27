@@ -16,6 +16,38 @@ module.exports = function tripSuite({ ok, fail, section, rnd, ri }) {
   /* ── distance ──────────────────────────────────────────────────────── */
   section('road trip — distance');
   {
+    // cutting one road where it passes each measured place
+    const road = [];
+    for (let i = 0; i <= 10; i++) road.push([13 + i * 0.1, 100]);
+    const at = (i) => ({ lat: 13 + i * 0.1, lng: 100 });
+    JSON.stringify(T.pathCuts(road, [at(0), at(4), at(10)])) === '[0,4,10]'
+      ? ok('a road is cut where it passes each place')
+      : fail(`cuts ${JSON.stringify(T.pathCuts(road, [at(0), at(4), at(10)]))}`);
+    // there and back: the road passes the start again on the way home
+    const back = [...road, ...road.slice(0, -1).reverse()];
+    JSON.stringify(T.pathCuts(back, [at(0), at(10), at(0)])) === '[0,10,20]'
+      ? ok('there and back again is cut at the far end, then at home — not at the start twice')
+      : fail(`there-and-back cuts ${JSON.stringify(T.pathCuts(back, [at(0), at(10), at(0)]))}`);
+    // a place a little off the road is cut at the nearest point
+    JSON.stringify(T.pathCuts(road, [{ lat: 13.31, lng: 100.02 }])) === '[3]'
+      ? ok('a place beside the road is cut at the road point nearest it')
+      : fail('off-road cut wrong');
+    T.pathCuts([], [at(1)]).length === 0
+      ? ok('no road, no cuts')
+      : fail('cut an empty road');
+
+    const runs = T.runsByDay([0, 0, 1, 2, 2, 0]);
+    JSON.stringify(runs) ===
+    JSON.stringify([
+      { dayIndex: 0, from: 0, to: 1 },
+      { dayIndex: 1, from: 2, to: 2 },
+      { dayIndex: 2, from: 3, to: 4 },
+      { dayIndex: 0, from: 5, to: 5 },
+    ])
+      ? ok('ticked places split into runs of the same day, in order')
+      : fail(`runs ${JSON.stringify(runs)}`);
+    T.runsByDay([]).length === 0 ? ok('nothing ticked, no runs') : fail('runs from nothing');
+
     const bkk = { lat: 13.7563, lng: 100.5018 };
     const cnx = { lat: 18.7883, lng: 98.9853 };
     const d = T.haversineMeters(bkk, cnx);

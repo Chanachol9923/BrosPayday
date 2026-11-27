@@ -32,6 +32,8 @@ import {
   rememberPlace,
   type KnownPlace,
   pathMeters,
+  pathCuts,
+  runsByDay,
   removeDay,
   removeStop,
   renameDay,
@@ -62,10 +64,10 @@ import {
   Ruler,
   Search,
   Expand,
+  Check,
   Chevron,
   Pencil,
   Clock,
-  Swap,
   Trash,
   X,
 } from './Icons';
@@ -529,24 +531,26 @@ export function TripView({
     }
   };
 
-  /* ── measuring: any places, in the order they are tapped ─────────── */
+  /* ── measuring: tick places in the day list ───────────────────────── */
   const everyStop = useMemo(() => allStops(trip), [trip]);
-  const [compareOn, setCompareOn] = useState(false);
-  /** The places chosen, in the order they were tapped — that is the order driven. */
+  /**
+   * Places ticked for measuring. Nothing ticked is the ordinary map; anything
+   * ticked and the map draws only those, in the order the trip visits them —
+   * which is the order a driver would, so there is no second order to keep.
+   */
   const [measureIds, setMeasureIds] = useState<string[]>([]);
 
-  const measured = useMemo(
-    () =>
-      measureIds
-        .map((id) => everyStop.find((s) => s.stop.id === id)?.stop)
-        .filter((s): s is TripStop => !!s),
+  const measuredAt = useMemo(
+    () => everyStop.filter((s) => measureIds.includes(s.stop.id)),
     [measureIds, everyStop],
   );
-  const measuring = compareOn && measured.length >= 2;
+  const measured = useMemo(() => measuredAt.map((s) => s.stop), [measuredAt]);
+  const selecting = measured.length > 0;
+  const measuring = measured.length >= 2;
 
-  const toggleMeasure = (id: string, frame: boolean) => {
+  const toggleMeasure = (id: string) => {
+    setSelectedStopId(null);
     setMeasureIds((ids) => (ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id]));
-    if (frame) refit();
   };
 
   const [measureRoute, setMeasureRoute] = useState<Route | null | 'loading'>(null);
@@ -568,13 +572,8 @@ export function TripView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [measureKey]);
 
+  const measureRoad = measuring && measureRoute && measureRoute !== 'loading' ? measureRoute : null;
   const measureStraight = measuring ? pathMeters(measured) : 0;
-  const measureLegs = measuring
-    ? measured.slice(1).map((to, i) => {
-        const road = measureRoute && measureRoute !== 'loading' ? measureRoute.legs[i] : null;
-        return { from: measured[i], to, straight: haversineMeters(measured[i], to), road };
-      })
-    : [];
 
   /* ── fuel ────────────────────────────────────────────────────────── */
   const scopeMeters = visibleDays.reduce((sum, { day, index }) => sum + dayRoute(day, index).meters, 0);
@@ -609,21 +608,44 @@ export function TripView({
   };
 
   /* ── what the map draws ──────────────────────────────────────────── */
+  /**
+   * The ticked places as the map draws them: one piece per run of the same
+   * day, each in that day's colour. A piece after the first sets off from the
+   * last place of the piece before, so the drive into a new day is drawn in
+   * the colour of the day it is driven on. Pins count 1…n along the whole of
+   * it, and every leg — the ones between days too — carries its distance.
+   */
+  const measureDays = (): MapDay[] => {
+    const road = measureRoute && measureRoute !== 'loading' ? measureRoute : null;
+    const cuts = road ? pathCuts(road.path, measured) : null;
+    const legLabel = (i: number) => {
+      const leg = road?.legs[i];
+      return leg ? formatDistance(leg.meters) : `≈ ${formatDistance(haversineMeters(measured[i], measured[i + 1]))}`;
+    };
+    return runsByDay(measuredAt.map((s) => s.dayIndex)).map((run, k) => {
+      const start = k === 0 ? run.from : run.from - 1;
+      const legs: string[] = [];
+      for (let i = start; i < run.to; i++) legs.push(legLabel(i));
+      const labels: string[] = [];
+      for (let i = run.from; i <= run.to; i++) labels.push(String(i + 1));
+      // a piece of road too short to draw a line falls back to the straight one
+      const piece = road && cuts ? road.path.slice(cuts[start], cuts[run.to] + 1) : null;
+      return {
+        id: `measure-${k}`,
+        color: dayColor(run.dayIndex),
+        origin: k === 0 ? null : measured[run.from - 1],
+        stops: measured.slice(run.from, run.to + 1),
+        labels,
+        legLabels: legs,
+        path: piece && piece.length >= 2 ? piece : null,
+      };
+    });
+  };
+
   const mapDays: MapDay[] = useMemo(
     () =>
-      compareOn && measured.length > 0
-        ? [
-            {
-              id: 'measure',
-              color: 'hsl(42 100% 64%)',
-              stops: measured,
-              path: measureRoute && measureRoute !== 'loading' ? measureRoute.path : null,
-              legLabels: measured.slice(1).map((to, i) => {
-                const road = measureRoute && measureRoute !== 'loading' ? measureRoute.legs[i] : null;
-                return road ? formatDistance(road.meters) : `≈ ${formatDistance(haversineMeters(measured[i], to))}`;
-              }),
-            },
-          ]
+      selecting
+        ? measureDays()
         : visibleDays.map(({ day, index }) => ({
         id: day.id,
         color: dayColor(index),
@@ -631,7 +653,9 @@ export function TripView({
         origin: origins[index],
         path: routes[dayKeys[index]]?.path ?? null,
       })),
-    [compareOn, measured, measureRoute, visibleDays, routes, dayKeys, origins],
+    // measureDays reads only measured, measuredAt and measureRoute
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [selecting, measured, measuredAt, measureRoute, visibleDays, routes, dayKeys, origins],
   );
 
   const firstStop = everyStop[0]?.stop ?? null;
@@ -696,14 +720,14 @@ export function TripView({
             days={mapDays}
             selectedStopId={selectedStopId}
             pending={pending}
-            fitKey={`${activeScope}:${fitNonce}:${compareOn && measureIds.length > 0 ? 'measure' : ''}`}
+            fitKey={`${activeScope}:${fitNonce}:${measureIds.join(',')}`}
             style={mapStyle}
             editable={!readOnly}
             onTap={(lat, lng) => {
               setMapCentre({ lat, lng });
               void considerPoint(lat, lng, undefined, 'map');
             }}
-            onStopClick={(id) => (compareOn ? toggleMeasure(id, false) : selectStop(id))}
+            onStopClick={selectStop}
           />
 
           <div className="tm-tools">
@@ -732,28 +756,38 @@ export function TripView({
             </button>
           </div>
 
-          {compareOn && !pending && (
-            <div className="tm-summary">
+          {selecting && !pending && (
+            <div className="tm-summary is-measure" role="status">
               <Ruler size={15} />
               {measuring ? (
                 <>
                   <span className="num">
-                    {measureRoute && measureRoute !== 'loading'
-                      ? formatDistance(measureRoute.meters)
-                      : `≈ ${formatDistance(measureStraight)}`}
+                    {measureRoad ? formatDistance(measureRoad.meters) : `≈ ${formatDistance(measureStraight)}`}
                   </span>
+                  {measureRoad && (
+                    <>
+                      <span className="dot">·</span>
+                      <span className="num">{formatDuration(measureRoad.seconds)}</span>
+                    </>
+                  )}
                   <span className="dot">·</span>
-                  <span>
-                    {measured.length} places
-                  </span>
+                  <span>{measured.length} places</span>
                 </>
               ) : (
-                <span>Tap places to measure</span>
+                <span>Tick one more place</span>
               )}
+              <button
+                type="button"
+                className="tm-summary-clear"
+                onClick={() => setMeasureIds([])}
+                aria-label="Stop measuring"
+              >
+                <X size={14} />
+              </button>
             </div>
           )}
 
-          {!compareOn && scopeDrives && !pending && !selected && (
+          {!selecting && scopeDrives && !pending && !selected && (
             <div className="tm-summary">
               <RouteIcon size={15} />
               <span className="num">
@@ -1083,6 +1117,9 @@ export function TripView({
               selectedStopId={selectedStopId}
               onSelect={selectStop}
               onOpen={setOpenStopId}
+              measureIds={measureIds}
+              onMeasure={toggleMeasure}
+              showMeasureHint={index === visibleDays[0]?.index && !selecting && everyStop.length >= 2}
               onMove={(stopId, toIndex) => onChange((t) => moveStop(t, stopId, day.id, toIndex))}
               onRename={(label) => onChange((t) => renameDay(t, day.id, label))}
               onRemoveDay={() => {
@@ -1112,130 +1149,6 @@ export function TripView({
             <RouteIcon size={15} />
             Drive back to {firstStop.name}
           </button>
-        )}
-
-        {/* ── measure ── */}
-        {everyStop.length >= 2 && (
-          <section className={`card trip-card${compareOn ? ' is-measuring' : ''}`}>
-            <button
-              type="button"
-              className="trip-card-head"
-              aria-expanded={compareOn}
-              onClick={() => {
-                setCompareOn((v) => !v);
-                setSelectedStopId(null);
-                setPending(null);
-              }}
-            >
-              <Ruler size={17} />
-              <span className="card-title">Distance between places</span>
-              <span className={`switchy${compareOn ? ' on' : ''}`} aria-hidden />
-            </button>
-
-            {compareOn && (
-              <div className="card-body">
-                <p className="hint" style={{ margin: '0 0 10px' }}>
-                  Tap places in the order you would drive them — here, or their pins on the map. The map
-                  then shows only that route, with the distance of every leg. Nothing chosen shows
-                  everything.
-                </p>
-
-                {trip.days.map((day, d) =>
-                  day.stops.length === 0 ? null : (
-                    <div className="measure-day" key={day.id}>
-                      {multiDay && (
-                        <span className="measure-day-label" style={{ ['--c' as string]: dayColor(d) }}>
-                          <span className="day-dot" />
-                          Day {d + 1}
-                        </span>
-                      )}
-                      <div className="measure-chips">
-                        {day.stops.map((stop) => {
-                          const order = measureIds.indexOf(stop.id);
-                          return (
-                            <button
-                              type="button"
-                              key={stop.id}
-                              className="measure-chip"
-                              aria-pressed={order >= 0}
-                              onClick={() => toggleMeasure(stop.id, true)}
-                            >
-                              <span className="measure-order num">{order >= 0 ? order + 1 : ''}</span>
-                              <span className="measure-name">{stop.name}</span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  ),
-                )}
-
-                {measuring && (
-                  <>
-                    <ol className="measure-legs">
-                      {measureLegs.map((leg, i) => (
-                        <li key={`${leg.from.id}-${leg.to.id}-${i}`}>
-                          <span className="measure-leg-names">
-                            <span className="measure-order sm num">{i + 1}</span>
-                            <span className="measure-leg-name">{leg.from.name}</span>
-                            <span className="measure-arrow">→</span>
-                            <span className="measure-order sm num">{i + 2}</span>
-                            <span className="measure-leg-name">{leg.to.name}</span>
-                          </span>
-                          <span className="measure-leg-nums num">
-                            <b>
-                              {leg.road
-                                ? formatDistance(leg.road.meters)
-                                : measureRoute === 'loading'
-                                  ? '…'
-                                  : '—'}
-                            </b>
-                            {leg.road && ` · ${formatDuration(leg.road.seconds)}`}
-                            <span className="measure-crow"> · {formatDistance(leg.straight)} straight</span>
-                          </span>
-                        </li>
-                      ))}
-                    </ol>
-
-                    <dl className="compare-out">
-                      <div>
-                        <dt>By road</dt>
-                        <dd className="num">
-                          {measureRoute === 'loading'
-                            ? '…'
-                            : measureRoute
-                              ? formatDistance(measureRoute.meters)
-                              : '—'}
-                        </dd>
-                        <span className="compare-sub num">
-                          {measureRoute && measureRoute !== 'loading'
-                            ? formatDuration(measureRoute.seconds)
-                            : ' '}
-                        </span>
-                      </div>
-                      <div>
-                        <dt>Straight line</dt>
-                        <dd className="num">{formatDistance(measureStraight)}</dd>
-                        <span className="compare-sub">as the crow flies</span>
-                      </div>
-                    </dl>
-                  </>
-                )}
-
-                {measureIds.length > 0 && (
-                  <button
-                    type="button"
-                    className="btn sm ghost"
-                    style={{ marginTop: 10 }}
-                    onClick={() => setMeasureIds([])}
-                  >
-                    <X size={14} />
-                    Clear the selection
-                  </button>
-                )}
-              </div>
-            )}
-          </section>
         )}
 
         {/* ── fuel ── */}
@@ -1402,6 +1315,9 @@ function DaySection({
   selectedStopId,
   onSelect,
   onOpen,
+  measureIds,
+  onMeasure,
+  showMeasureHint,
   onMove,
   onRename,
   onRemoveDay,
@@ -1419,6 +1335,10 @@ function DaySection({
   selectedStopId: string | null;
   onSelect: (id: string) => void;
   onOpen: (id: string) => void;
+  /** Places ticked for measuring; the number in front of a place is its tick box. */
+  measureIds: string[];
+  onMeasure: (id: string) => void;
+  showMeasureHint: boolean;
   onMove: (stopId: string, toIndex: number) => void;
   onRename: (label: string) => void;
   onRemoveDay: () => void;
@@ -1544,6 +1464,10 @@ function DaySection({
         </div>
       )}
 
+      {showMeasureHint && day.stops.length >= 1 && (
+        <p className="measure-hint">Tick the numbers to measure between places</p>
+      )}
+
       {day.stops.length === 0 ? (
         <p className="day-empty">
           {readOnly ? 'Nothing planned for this day.' : 'Nothing here yet — search above or tap the map.'}
@@ -1580,8 +1504,15 @@ function DaySection({
                       <Grip size={16} />
                     </span>
                   )}
-                  <button type="button" className="stop-num" onClick={() => onSelect(stop.id)} aria-label={`Show ${stop.name} on the map`}>
-                    {i + 1}
+                  <button
+                    type="button"
+                    className={`stop-num${measureIds.includes(stop.id) ? ' is-ticked' : ''}`}
+                    onClick={() => onMeasure(stop.id)}
+                    aria-pressed={measureIds.includes(stop.id)}
+                    aria-label={`Measure from ${stop.name}`}
+                    title="Tick places to measure the distance between them"
+                  >
+                    {measureIds.includes(stop.id) ? <Check size={14} /> : i + 1}
                   </button>
                   {/* Tapping a place shows it on the map — which is always in view —
                       and editing it is one deliberate step further. */}

@@ -167,6 +167,53 @@ export function pathMeters(points: LatLng[]): number {
   return total;
 }
 
+/**
+ * Where a road passes each of these points, as indexes into the road. One road
+ * drawn through several places has no breaks in it; these are where it can be
+ * cut so each piece is drawn on its own. Searching only forward from the last
+ * cut keeps a road that comes back past a place (there and back again) from
+ * being cut at the return instead of the arrival. An empty road gives no cuts.
+ */
+export function pathCuts(path: [number, number][], points: LatLng[]): number[] {
+  if (path.length === 0) return [];
+  const cuts: number[] = [];
+  let from = 0;
+  for (const p of points) {
+    // Squared distance on a flat map, stretched for latitude: enough to tell
+    // which road point is nearest, and far cheaper than haversine on every one.
+    const k = Math.cos((p.lat * Math.PI) / 180);
+    let best = from;
+    let bestD = Infinity;
+    for (let i = from; i < path.length; i++) {
+      const dy = path[i][0] - p.lat;
+      const dx = (path[i][1] - p.lng) * k;
+      const d = dx * dx + dy * dy;
+      if (d < bestD) {
+        bestD = d;
+        best = i;
+      }
+    }
+    cuts.push(best);
+    from = best;
+  }
+  return cuts;
+}
+
+/**
+ * Runs of the same day in a list of places, as inclusive [from, to] indexes:
+ * places from days 1, 1, 2, 3, 3 are three runs. Measuring across days draws
+ * each run in its own day's colour.
+ */
+export function runsByDay(dayIndexes: number[]): { dayIndex: number; from: number; to: number }[] {
+  const runs: { dayIndex: number; from: number; to: number }[] = [];
+  dayIndexes.forEach((dayIndex, i) => {
+    const last = runs[runs.length - 1];
+    if (last && last.dayIndex === dayIndex) last.to = i;
+    else runs.push({ dayIndex, from: i, to: i });
+  });
+  return runs;
+}
+
 export function formatDistance(meters: number): string {
   if (!Number.isFinite(meters) || meters < 0) return '—';
   if (meters < 950) return `${Math.round(meters / 10) * 10} m`;

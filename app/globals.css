@@ -2651,6 +2651,39 @@ input[readonly]::placeholder { color: var(--text-faint); }
 }
 .stop-name { font-size: 14.5px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .stop-more { flex-shrink: 0; color: var(--text-faint); }
+
+/* the number in front of a place doubles as its tick box for measuring */
+.stop-num { cursor: pointer; transition: transform 0.12s ease, box-shadow 0.12s ease; }
+.stop-num:active { transform: scale(0.92); }
+.stop-num.is-ticked {
+  background: #fff;
+  color: #0b0c10;
+  box-shadow: 0 0 0 2.5px var(--c);
+}
+.measure-hint {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+/* the map's summary while measuring: says what it measures, and how to stop */
+.tm-summary.is-measure {
+  pointer-events: auto;
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  padding-right: 6px;
+}
+.tm-summary-clear {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  margin: -4px -2px -4px 2px;
+  border-radius: 50%;
+  border: 0;
+  background: rgb(255 255 255 / 0.1);
+  cursor: pointer;
+  color: var(--text);
+}
 .stop-more:hover { color: var(--text); }
 .stop-note { font-size: 12px; color: var(--text-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
@@ -2767,69 +2800,6 @@ input[readonly]::placeholder { color: var(--text-faint); }
   text-overflow: ellipsis;
 }
 .compare-slot select:focus { outline: none; }
-/* measuring: pick places as chips, see each leg and the total */
-.trip-card.is-measuring { border-color: color-mix(in srgb, var(--accent) 40%, var(--border)); }
-.measure-day + .measure-day { margin-top: 9px; }
-.measure-day-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  margin-bottom: 6px;
-  font-size: 11.5px;
-  font-weight: 750;
-  color: var(--text-dim);
-  letter-spacing: 0.03em;
-}
-.measure-chips { display: flex; flex-wrap: wrap; gap: 6px; }
-.measure-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  min-height: 38px;
-  max-width: 100%;
-  padding: 4px 12px 4px 5px;
-  border-radius: 999px;
-  border: 1px solid var(--border-strong);
-  background: var(--surface-2);
-  color: var(--text-dim);
-  font-size: 13.5px;
-  font-weight: 620;
-}
-.measure-chip[aria-pressed="true"] {
-  border-color: var(--accent);
-  background: var(--accent-dim);
-  color: var(--text);
-}
-.measure-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-.measure-order {
-  width: 26px;
-  height: 26px;
-  flex-shrink: 0;
-  display: grid;
-  place-items: center;
-  border-radius: 50%;
-  border: 1.5px dashed var(--border-strong);
-  font-size: 12.5px;
-  font-weight: 800;
-  color: #0b0c10;
-}
-.measure-chip[aria-pressed="true"] .measure-order,
-.measure-order.sm { border: 0; background: var(--accent); }
-.measure-order.sm { width: 20px; height: 20px; font-size: 11px; }
-.measure-legs { list-style: none; margin: 12px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
-.measure-legs li {
-  padding: 8px 10px;
-  border-radius: 11px;
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-}
-.measure-leg-names { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 13px; font-weight: 640; }
-.measure-leg-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 0 1 auto; }
-.measure-arrow { color: var(--text-faint); flex-shrink: 0; }
-.measure-leg-nums { display: block; margin-top: 3px; padding-left: 26px; font-size: 12.5px; color: var(--text-dim); }
-.measure-leg-nums b { color: var(--text); }
-.measure-crow { color: var(--text-faint); }
-
 /* a leg's distance, written on the map halfway along it */
 .tm-leg {
   position: absolute;
@@ -2858,21 +2828,6 @@ input[readonly]::placeholder { color: var(--text-faint); }
   border: 2px solid rgb(255 255 255 / 0.7);
   box-shadow: 0 2px 6px rgb(0 0 0 / 0.5);
 }
-
-.compare-out {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 1px;
-  margin: 12px 0 0;
-  border-radius: var(--radius);
-  overflow: hidden;
-  border: 1px solid var(--border);
-  background: var(--border);
-}
-.compare-out > div { background: var(--surface-2); padding: 11px 12px; display: flex; flex-direction: column; gap: 2px; }
-.compare-out dt { font-size: 11.5px; color: var(--text-faint); letter-spacing: 0.03em; margin: 0; }
-.compare-out dd { margin: 0; font-size: 20px; font-weight: 750; letter-spacing: -0.02em; }
-.compare-sub { font-size: 12px; color: var(--text-dim); font-weight: 600; }
 
 /* fuel */
 .fuel-inputs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }

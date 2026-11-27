@@ -18,8 +18,13 @@ export type MapDay = {
   stops: TripStop[];
   /** Where the day sets off from, when that is the end of an earlier day. */
   origin?: TripStop | null;
-  /** Written on the map halfway along each leg — leg i runs from stop i to stop i + 1. */
+  /**
+   * Written on the map halfway along each leg. Legs run through the origin
+   * first when there is one: leg 0 is origin → first stop, then stop to stop.
+   */
   legLabels?: string[];
+  /** What each pin says; its place in the day (1, 2, 3…) when left out. */
+  labels?: string[];
   /** The road to draw, [lat, lng] pairs; null draws straight dashed lines instead. */
   path: [number, number][] | null;
 };
@@ -194,9 +199,10 @@ export default function TripMap({
 
     // The distance of each leg, written along it.
     for (const day of days) {
+      const points = day.origin ? [day.origin, ...day.stops] : day.stops;
       (day.legLabels ?? []).forEach((text, i) => {
-        const a = day.stops[i];
-        const b = day.stops[i + 1];
+        const a = points[i];
+        const b = points[i + 1];
         if (!a || !b || !text) return;
         L.marker([(a.lat + b.lat) / 2, (a.lng + b.lng) / 2], {
           icon: L.divIcon({
@@ -216,7 +222,7 @@ export default function TripMap({
       day.stops.forEach((stop, i) => {
         const selected = stop.id === selectedStopId;
         const marker = L.marker([stop.lat, stop.lng], {
-          icon: pinIcon(String(i + 1), day.color, selected),
+          icon: pinIcon(day.labels?.[i] ?? String(i + 1), day.color, selected),
           zIndexOffset: selected ? 1000 : 0,
           keyboard: true,
           title: stop.name,
